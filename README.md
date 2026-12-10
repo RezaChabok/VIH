@@ -122,6 +122,10 @@ A standalone, local-only SQLite FTS5 retrieval MVP is available as `python -m vi
 
 VIH and TAPRepo install the same pinned `shared-rag-core` release directly from GitHub with their normal dependency installation. A new project can use that dependency too; see the [shared core repository](https://github.com/RezaChabok/shared-rag-core) for its API and adapter contract.
 
+## Optional Pentest Workbench dashboard
+
+The TAPRepo dashboard can display VIH's existing feed and local FTS5 RAG sidecar as a separate, read-only module. It does not import or run VIH's scraper, Telegram, or AI provider code. To connect it, configure the TAPRepo `API/.env` with `VIH_DATABASE_URL` for this project's SQLite database or PostgreSQL connection, and optionally `VIH_RAG_DB_PATH` for the existing local RAG SQLite file. The dashboard reads both stores without initializing or migrating them. PostgreSQL connections require the TAPRepo `vih-postgres` extra and a read-only database role. Authenticated read endpoints are under `/api/v1/vih/`; see TAPRepo's `docs/architecture/VIH_DASHBOARD_INTEGRATION.md` for the API contract.
+
 ## Optional SIWC analysis
 
 A one-item local analysis command exists in `vih_ai.cli`; it requires a local JSON file, an exact model ID, `--confirm-live`, and typing `ANALYZE`. It is not called by `main.py` or the daily GitHub Actions workflow and does not write to the database or Telegram. See `docs/SIWC_SETUP.md` for the consent and usage gates.
