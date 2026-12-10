@@ -5,6 +5,13 @@ on:
     - cron: '0 6 * * *'
   workflow_dispatch:
 
+concurrency:
+  group: daily-security-feed-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   run-feed:
     runs-on: ubuntu-latest
@@ -14,13 +21,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Restore database from cache
+      - name: Restore prior database snapshot
         id: cache-db
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: vih.db
-          key: vih-database      # کلید ثابت – همیشه همون فایل رو برمی‌گردونه
+          path: |
+            vih.db
+            .vih-feed-state.json
+          key: vih-db-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            vih-db-${{ runner.os }}-
             vih-database
 
       - name: Set up Python
@@ -31,8 +41,14 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -v
+
       - name: Run VIH Bot
+        id: feed
+        continue-on-error: true
         env:
+          FEED_STATE_PATH: .vih-feed-state.json
           DATABASE_URL: sqlite:///vih.db
           TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
           TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
@@ -41,8 +57,28 @@ jobs:
           RAPIDAPI_KEY_MEDIUM: ${{ secrets.RAPIDAPI_KEY_MEDIUM }}
         run: python main.py
 
-      - name: Upload updated database to cache
-        uses: actions/cache@v4
+      - name: Save complete database snapshot
+        if: always() && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'
+        uses: actions/cache/save@v4
         with:
-          path: vih.db
-          key: vih-database
+          path: |
+            vih.db
+            .vih-feed-state.json
+          key: ${{ steps.cache-db.outputs.cache-primary-key }}
+
+      - name: Save explicitly partial database checkpoint
+        if: always() && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            vih.db
+            .vih-feed-state.json
+          key: ${{ steps.cache-db.outputs.cache-primary-key }}
+
+      - name: Fail job unless feed completed
+        if: always() && (steps.feed.outputs.status != 'complete' || steps.feed.outcome != 'success')
+        env:
+          FEED_STATUS: ${{ steps.feed.outputs.status }}
+        run: |
+          echo "Feed ended with status: ${FEED_STATUS:-unknown}"
+          exit 1

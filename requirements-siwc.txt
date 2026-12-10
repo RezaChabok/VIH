@@ -1,0 +1,2 @@
+# Optional SIWC OIDC ID-token verification; the existing feed has no new dependency.
+PyJWT[crypto]==2.15.1

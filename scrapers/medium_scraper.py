@@ -1,13 +1,18 @@
-import requests
 import sys
 import time
-from database import get_session, Post
+
+import requests
 from sqlalchemy.exc import SQLAlchemyError
+
 from config import RAPIDAPI_KEY_MEDIUM
+from database import Post, get_session
+from feed_control import FeedBudgetExceeded, FeedRunBudget
+
 
 class MediumScraper:
-    def __init__(self):
+    def __init__(self, request_budget: FeedRunBudget | None = None):
         self.base_url = "https://medium2.p.rapidapi.com"
+        self.request_budget = request_budget
         self.headers = {
             "x-rapidapi-key": RAPIDAPI_KEY_MEDIUM,
             "x-rapidapi-host": "medium2.p.rapidapi.com"
@@ -15,69 +20,109 @@ class MediumScraper:
 
     def fetch_and_process(self, keyword, bot):
         session = get_session()
-        article_ids = self._search_articles(keyword)
-        if not article_ids:
-            print(f"No articles found for '{keyword}'", file=sys.stderr)
+        success = True
+        try:
+            article_ids = self._search_articles(keyword)
+            if article_ids is None or not isinstance(article_ids, list):
+                return False
+            if not article_ids:
+                print(f"No articles found for '{keyword}'", file=sys.stderr)
+                return True
+
+            for article_id in article_ids[:5]:
+                post = self._get_article_info(article_id)
+                if self.request_budget:
+                    self.request_budget.check_time()
+                if post is None:
+                    success = False
+                    continue
+
+                title = post.get("title")
+                link = post.get("url")
+                if not title or not link:
+                    success = False
+                    continue
+
+                try:
+                    existing = session.query(Post).filter_by(link=link).first()
+                    if not existing:
+                        if self.request_budget:
+                            self.request_budget.check_time()
+                        if not bot.send_message(f"{title}\n{link}", bot_number=2):
+                            print(f"Telegram delivery failed for '{title}'; will retry later", file=sys.stderr)
+                            success = False
+                        else:
+                            session.add(Post(link=link, title=title))
+                            session.commit()
+                except SQLAlchemyError as exc:
+                    print(f"DB error for '{title}': {type(exc).__name__}", file=sys.stderr)
+                    session.rollback()
+                    success = False
+
+                if self.request_budget:
+                    self.request_budget.sleep(1, time.sleep)
+                else:
+                    time.sleep(1)
+
+            return success
+        except FeedBudgetExceeded:
+            raise
+        except SQLAlchemyError as exc:
+            print(f"DB error for '{keyword}': {type(exc).__name__}", file=sys.stderr)
+            session.rollback()
+            return False
+        except Exception as exc:  # noqa: BLE001 - mark all unexpected source failures incomplete
+            print(f"Medium processing error for '{keyword}': {type(exc).__name__}", file=sys.stderr)
+            session.rollback()
+            return False
+        finally:
             session.close()
-            return
-
-        for article_id in article_ids[:5]:
-            post = self._get_article_info(article_id)
-            if not post:
-                continue
-            
-            title = post.get('title')
-            link = post.get('url')
-            if not title or not link:
-                continue
-
-            try:
-                existing = session.query(Post).filter_by(link=link).first()
-                if not existing:
-                    bot.send_message(f"{title}\n{link}", bot_number=2)
-                    session.add(Post(link=link, title=title))
-                    session.commit()
-            except SQLAlchemyError as e:
-                print(f"DB error for '{title}': {e}", file=sys.stderr)
-                session.rollback()
-            except Exception as e:
-                print(f"Send error for '{title}': {e}", file=sys.stderr)
-            
-            time.sleep(1)
-
-        session.close()
 
     def _search_articles(self, query):
+        timeout = self.request_budget.reserve_request() if self.request_budget else 15
         try:
             resp = requests.get(
                 f"{self.base_url}/search/articles",
                 headers=self.headers,
                 params={"query": query},
-                timeout=15
+                timeout=timeout,
+                allow_redirects=False,
             )
             resp.raise_for_status()
+            if 300 <= resp.status_code < 400:
+                print(f"Search redirect rejected for '{query}'", file=sys.stderr)
+                return None
             data = resp.json()
-            
-            if isinstance(data, dict) and 'articles' in data:
-                return data['articles']
-            elif isinstance(data, list):
+
+            if isinstance(data, dict) and isinstance(data.get("articles"), list):
+                return data["articles"]
+            if isinstance(data, list):
                 return data
-            else:
-                print(f"Unexpected search response: {data}", file=sys.stderr)
-                return []
-        except Exception as e:
-            print(f"Search error for '{query}': {e}", file=sys.stderr)
-        return []
+            print(f"Unexpected search response shape for '{query}'", file=sys.stderr)
+            return None
+        except FeedBudgetExceeded:
+            raise
+        except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+            print(f"Search error for '{query}': {type(exc).__name__}", file=sys.stderr)
+            return None
 
     def _get_article_info(self, article_id):
+        timeout = self.request_budget.reserve_request() if self.request_budget else 15
         try:
             resp = requests.get(
                 f"{self.base_url}/article/{article_id}",
                 headers=self.headers,
-                timeout=15
+                timeout=timeout,
+                allow_redirects=False,
             )
             resp.raise_for_status()
-            return resp.json()
-        except Exception as e:
-            print(f"Article info error for {article_id}: {e}", file=sys.stderr)
-        return None
+            if 300 <= resp.status_code < 400:
+                print(f"Article info redirect rejected for {article_id}", file=sys.stderr)
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except FeedBudgetExceeded:
+            raise
+        except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+            print(f"Article info error for {article_id}: {type(exc).__name__}", file=sys.stderr)
+            return None

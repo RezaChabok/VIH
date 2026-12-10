@@ -1,17 +1,14 @@
-# docker-compose.yml
-version: '3.8'
-
 services:
   db:
     image: postgres:15-alpine
     environment:
       POSTGRES_DB: vih_db
       POSTGRES_USER: vih_user
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-vih_secure_pass}
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in .env}"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U vih_user -d vih_db"]
       interval: 10s
@@ -24,11 +21,16 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://vih_user:${DB_PASSWORD:-vih_secure_pass}@db:5432/vih_db
-      TELEGRAM_BOT1_TOKEN: ${TELEGRAM_BOT1_TOKEN}
-      TELEGRAM_BOT2_TOKEN: ${TELEGRAM_BOT2_TOKEN}
-      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
-      RAPIDAPI_KEY: ${RAPIDAPI_KEY}
+      DATABASE_HOST: db
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: vih_db
+      DATABASE_USER: vih_user
+      DATABASE_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in .env}"
+      TELEGRAM_BOT1_TOKEN: "${TELEGRAM_BOT1_TOKEN:?Set TELEGRAM_BOT1_TOKEN in .env}"
+      TELEGRAM_BOT2_TOKEN: "${TELEGRAM_BOT2_TOKEN:?Set TELEGRAM_BOT2_TOKEN in .env}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:?Set TELEGRAM_CHAT_ID in .env}"
+      RAPIDAPI_KEY: "${RAPIDAPI_KEY:?Set RAPIDAPI_KEY in .env}"
+      RAPIDAPI_KEY_MEDIUM: "${RAPIDAPI_KEY_MEDIUM:?Set RAPIDAPI_KEY_MEDIUM in .env}"
     volumes:
       - .:/app
     command: python main.py

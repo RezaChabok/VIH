@@ -1,25 +1,34 @@
 import requests
-from database import get_session, Tweet
 from sqlalchemy.exc import SQLAlchemyError
+
 from config import RAPIDAPI_KEY
+from database import Tweet, get_session
+from feed_control import FeedBudgetExceeded, FeedRunBudget
+
 
 class TwitterScraper:
-    def __init__(self):
+    def __init__(self, request_budget: FeedRunBudget | None = None):
         self.api_url = "https://twitter-api45.p.rapidapi.com/search.php"
+        self.request_budget = request_budget
         self.headers = {
             "X-RapidAPI-Key": RAPIDAPI_KEY,
             "X-RapidAPI-Host": "twitter-api45.p.rapidapi.com"
         }
 
     def fetch(self, keyword):
+        timeout = self.request_budget.reserve_request() if self.request_budget else 15
         try:
             response = requests.get(
                 self.api_url,
                 headers=self.headers,
                 params={"query": keyword},
-                timeout=15
+                timeout=timeout,
+                allow_redirects=False,
             )
             response.raise_for_status()
+            if 300 <= response.status_code < 400:
+                print(f"Twitter API redirect rejected for '{keyword}'")
+                return None
             return response.json()
         except requests.exceptions.RequestException as e:
             print(f"Twitter API error for '{keyword}': {e}")
@@ -27,20 +36,29 @@ class TwitterScraper:
 
     def process(self, keyword, bot):
         session = get_session()
+        success = True
         try:
             data = self.fetch(keyword)
-            if not data:
-                return
+            if data is None:
+                return False
+            if isinstance(data, list) and not data:
+                return True
 
             tweets = self._extract_tweets(data)
             if not tweets:
-                print(f"No tweets extracted for '{keyword}'")
-                return
+                if isinstance(data, dict) and self._has_explicit_empty_results(data):
+                    print(f"No tweets extracted for '{keyword}'")
+                    return True
+                print(f"Unexpected Twitter response shape for '{keyword}'")
+                return False
 
             for tweet in tweets:
+                if self.request_budget:
+                    self.request_budget.check_time()
                 tweet_id = tweet.get('tweet_id')
                 text = tweet.get('text')
                 if not tweet_id or not text:
+                    success = False
                     continue
 
                 existing = session.query(Tweet).filter_by(id=tweet_id).first()
@@ -48,19 +66,41 @@ class TwitterScraper:
                     continue
 
                 link = f"https://x.com/user/status/{tweet_id}"
-                bot.send_message(f"New Tweet:\n{text}\n{link}")
+                if self.request_budget:
+                    self.request_budget.check_time()
+                if not bot.send_message(f"New Tweet:\n{text}\n{link}"):
+                    print(f"Telegram delivery failed for tweet {tweet_id}; will retry later")
+                    success = False
+                    continue
 
                 session.add(Tweet(id=tweet_id, text=text))
                 session.commit()
-
+            return success
+        except FeedBudgetExceeded:
+            raise
         except SQLAlchemyError as e:
-            print(f"Database error for keyword '{keyword}': {e}")
+            print(f"Database error for keyword '{keyword}': {type(e).__name__}")
             session.rollback()
-        except Exception as e:
-            print(f"Unexpected error processing '{keyword}': {e}")
+            return False
+        except Exception as e:  # noqa: BLE001 - mark all unexpected source failures incomplete
+            print(f"Unexpected error processing '{keyword}': {type(e).__name__}")
             session.rollback()
+            return False
         finally:
             session.close()
+
+    def _has_explicit_empty_results(self, data, depth=0):
+        if depth > 5 or not isinstance(data, dict):
+            return False
+        for key in ("results", "tweets", "data", "timeline"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return not value
+        return any(
+            self._has_explicit_empty_results(value, depth + 1)
+            for value in data.values()
+            if isinstance(value, dict)
+        )
 
     def _extract_tweets(self, data):
 

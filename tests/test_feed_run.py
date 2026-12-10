@@ -1,0 +1,345 @@
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ.update(
+    {
+        "DATABASE_URL": "sqlite://",
+        "TELEGRAM_BOT1_TOKEN": "TEST_BOT1_TOKEN",
+        "TELEGRAM_BOT2_TOKEN": "TEST_BOT2_TOKEN",
+        "TELEGRAM_CHAT_ID": "TEST_CHAT_ID",
+        "RAPIDAPI_KEY": "TEST_RAPIDAPI_KEY",
+        "RAPIDAPI_KEY_MEDIUM": "TEST_MEDIUM_KEY",
+    }
+)
+
+import main
+from scrapers.medium_scraper import MediumScraper
+from scrapers.twitter_scraper import TwitterScraper
+
+
+class FeedRunTests(unittest.TestCase):
+    def test_source_results_classify_complete_partial_and_failed(self):
+        cases = (
+            ([True, True], "complete"),
+            ([True, False], "partial"),
+            ([False, False], "failed"),
+        )
+        for outcomes, expected_status in cases:
+            with self.subTest(expected_status=expected_status):
+                bot = MagicMock()
+                twitter = MagicMock()
+                medium = MagicMock()
+                twitter.process.return_value, medium.fetch_and_process.return_value = outcomes
+                summary = main.run_feed(
+                    bot,
+                    twitter,
+                    medium,
+                    ["only-keyword"],
+                    sleep_fn=lambda _seconds: None,
+                )
+                self.assertEqual(summary.status, expected_status)
+                self.assertEqual(summary.total_keywords, 1)
+                self.assertEqual(summary.requests_used, 0)
+
+    def test_partial_feed_state_and_github_output_keep_status_and_cursor(self):
+        summary = main.FeedRunSummary("partial", 17, 3, 5, ("Twitter:RequestException",), 3, "source_failures")
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / ".vih-feed-state.json"
+            output_path = Path(directory) / "github-output.txt"
+            main._write_feed_state(state_path, summary)
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output_path)}):
+                main._write_github_output(summary)
+
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["status"], "partial")
+            self.assertEqual(state["next_keyword_index"], 3)
+            self.assertEqual(
+                output_path.read_text(encoding="utf-8"),
+                "status=partial\nrequests_used=17\nkeywords_completed=3\nnext_keyword_index=3\n",
+            )
+            self.assertEqual(main._read_feed_state(state_path), 3)
+
+    def test_main_shares_one_budget_with_both_scrapers(self):
+        budget = MagicMock()
+        bot = MagicMock()
+        twitter = MagicMock()
+        medium = MagicMock()
+        summary = main.FeedRunSummary("partial", 7, 1, 2, ("Twitter:RequestException",), 1, "source_failures")
+
+        with (
+            patch.object(main, "SecurityBot", return_value=bot),
+            patch.object(main, "FeedRunBudget", return_value=budget) as make_budget,
+            patch.object(main, "TwitterScraper", return_value=twitter) as make_twitter,
+            patch.object(main, "MediumScraper", return_value=medium) as make_medium,
+            patch.object(main, "run_feed", return_value=summary) as run_feed,
+            patch.object(main, "_read_feed_state", return_value=0),
+            patch.object(main, "_write_feed_state"),
+            patch.object(main, "_write_github_output"),
+            redirect_stdout(StringIO()),
+        ):
+            result = main.main()
+
+        make_budget.assert_called_once_with()
+        make_twitter.assert_called_once_with(request_budget=budget)
+        make_medium.assert_called_once_with(request_budget=budget)
+        self.assertIs(run_feed.call_args.kwargs["budget"], budget)
+        self.assertEqual(result, 2)
+        bot.send_message.assert_not_called()
+
+    def test_deadline_stops_before_the_next_source_and_preserves_current_cursor(self):
+        now = [0.0]
+        budget = main.FeedRunBudget(
+            max_requests=10,
+            max_runtime_seconds=10,
+            request_timeout_seconds=15,
+            clock=lambda: now[0],
+        )
+        twitter = MagicMock()
+        medium = MagicMock()
+        def complete_after_deadline(_keyword, _bot):
+            now[0] = 10.0
+            return True
+
+        twitter.process.side_effect = complete_after_deadline
+
+        summary = main.run_feed(
+            MagicMock(),
+            twitter,
+            medium,
+            ["keyword-1", "keyword-2"],
+            budget=budget,
+            sleep_fn=lambda _seconds: None,
+        )
+
+        self.assertEqual(summary.status, "partial")
+        self.assertEqual(summary.reason, "time_limit")
+        self.assertEqual(summary.next_keyword_index, 0)
+        self.assertEqual(medium.fetch_and_process.call_count, 0)
+        self.assertEqual(summary.requests_used, 0)
+
+    def test_budget_exhaustion_stops_before_later_sources_and_keywords(self):
+        twitter = MagicMock()
+        medium = MagicMock()
+        twitter.process.side_effect = [True, main.FeedBudgetExceeded("request_limit")]
+        medium.fetch_and_process.return_value = True
+
+        summary = main.run_feed(
+            MagicMock(),
+            twitter,
+            medium,
+            ["keyword-1", "keyword-2"],
+            sleep_fn=lambda _seconds: None,
+        )
+
+        self.assertEqual(summary.status, "partial")
+        self.assertEqual(summary.reason, "request_limit")
+        self.assertEqual(summary.next_keyword_index, 1)
+        self.assertEqual(medium.fetch_and_process.call_count, 1)
+
+    def test_medium_deadline_stops_before_delivering_another_article(self):
+        now = [0.0]
+        budget = main.FeedRunBudget(
+            max_requests=10,
+            max_runtime_seconds=10,
+            request_timeout_seconds=15,
+            clock=lambda: now[0],
+        )
+        scraper = MediumScraper(request_budget=budget)
+        scraper._search_articles = MagicMock(return_value=["article-1"])
+
+        def fetch_article_after_deadline(_article_id):
+            now[0] = 10.0
+            return {"title": "Synthetic advisory", "url": "https://medium.example.test/a"}
+
+        scraper._get_article_info = MagicMock(side_effect=fetch_article_after_deadline)
+        session = MagicMock()
+        session.query.return_value.filter_by.return_value.first.return_value = None
+        bot = MagicMock()
+        with (
+            patch("scrapers.medium_scraper.get_session", return_value=session),
+            self.assertRaisesRegex(main.FeedBudgetExceeded, "time_limit"),
+        ):
+            scraper.fetch_and_process("query", bot)
+
+        bot.send_message.assert_not_called()
+
+    def test_twitter_deadline_stops_before_starting_another_message(self):
+        now = [0.0]
+        budget = main.FeedRunBudget(
+            max_requests=10,
+            max_runtime_seconds=10,
+            request_timeout_seconds=15,
+            clock=lambda: now[0],
+        )
+        scraper = TwitterScraper(request_budget=budget)
+        scraper.fetch = MagicMock(
+            return_value={
+                "results": [
+                    {"id": "tweet-1", "text": "first synthetic tweet"},
+                    {"id": "tweet-2", "text": "second synthetic tweet"},
+                ]
+            }
+        )
+        session = MagicMock()
+        session.query.return_value.filter_by.return_value.first.return_value = None
+        bot = MagicMock()
+
+        def deliver_and_expire_deadline(*_args, **_kwargs):
+            now[0] = 10.0
+            return True
+
+        bot.send_message.side_effect = deliver_and_expire_deadline
+        with (
+            patch("scrapers.twitter_scraper.get_session", return_value=session),
+            self.assertRaisesRegex(main.FeedBudgetExceeded, "time_limit"),
+        ):
+            scraper.process("query", bot)
+
+        self.assertEqual(bot.send_message.call_count, 1)
+
+    def test_twitter_unrecognized_success_response_shape_is_reported_as_failed(self):
+        scraper = TwitterScraper()
+        scraper.fetch = MagicMock(return_value={"unexpected": "payload"})
+        with patch("scrapers.twitter_scraper.get_session") as get_session:
+            get_session.return_value = MagicMock()
+            result = scraper.process("query", MagicMock())
+        self.assertIs(result, False)
+
+    def test_twitter_explicit_empty_results_are_a_successful_search(self):
+        scraper = TwitterScraper()
+        scraper.fetch = MagicMock(return_value={"results": []})
+        with patch("scrapers.twitter_scraper.get_session") as get_session:
+            get_session.return_value = MagicMock()
+            result = scraper.process("query", MagicMock())
+        self.assertIs(result, True)
+
+    def test_medium_empty_search_is_a_successful_source_operation(self):
+        scraper = MediumScraper()
+        scraper._search_articles = MagicMock(return_value=[])
+        bot = MagicMock()
+        with patch("scrapers.medium_scraper.get_session") as get_session:
+            session = get_session.return_value
+            result = scraper.fetch_and_process("query", bot)
+        self.assertIs(result, True)
+        session.close.assert_called_once_with()
+
+    def test_medium_search_failure_is_reported_as_failed(self):
+        scraper = MediumScraper()
+        scraper._search_articles = MagicMock(return_value=None)
+        bot = MagicMock()
+        with patch("scrapers.medium_scraper.get_session") as get_session:
+            get_session.return_value = MagicMock()
+            result = scraper.fetch_and_process("query", bot)
+        self.assertIs(result, False)
+
+    def test_twitter_fetch_failure_is_reported_as_failed(self):
+        scraper = TwitterScraper()
+        scraper.fetch = MagicMock(return_value=None)
+        with patch("scrapers.twitter_scraper.get_session") as get_session:
+            get_session.return_value = MagicMock()
+            result = scraper.process("query", MagicMock())
+        self.assertIs(result, False)
+
+    def test_medium_requests_use_the_run_budget_for_timeout_and_count(self):
+        budget = MagicMock()
+        budget.reserve_request.return_value = 3.0
+        scraper = MediumScraper()
+        scraper.request_budget = budget
+        search_response = MagicMock()
+        search_response.status_code = 200
+        search_response.json.return_value = {"articles": ["article-1"]}
+        article_response = MagicMock()
+        article_response.status_code = 200
+        article_response.json.return_value = {
+            "title": "Synthetic security advisory",
+            "url": "https://medium.example.test/advisory",
+        }
+
+        with patch(
+            "scrapers.medium_scraper.requests.get",
+            side_effect=[search_response, article_response],
+        ) as get:
+            scraper._search_articles("test query")
+            scraper._get_article_info("article-1")
+
+        self.assertEqual(budget.reserve_request.call_count, 2)
+        self.assertEqual([call.kwargs["timeout"] for call in get.call_args_list], [3.0, 3.0])
+        self.assertTrue(all(call.kwargs.get("allow_redirects") is False for call in get.call_args_list))
+
+    def test_twitter_fetch_uses_the_run_budget_for_timeout_and_count(self):
+        budget = MagicMock()
+        budget.reserve_request.return_value = 4.0
+        scraper = TwitterScraper()
+        scraper.request_budget = budget
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"results": []}
+
+        with patch("scrapers.twitter_scraper.requests.get", return_value=response) as get:
+            scraper.fetch("test query")
+
+        budget.reserve_request.assert_called_once_with()
+        self.assertEqual(get.call_args.kwargs["timeout"], 4.0)
+        self.assertIs(get.call_args.kwargs.get("allow_redirects"), False)
+
+    def test_request_budget_caps_calls_and_wall_time(self):
+        budget_type = main.FeedRunBudget
+        default_budget = budget_type()
+        self.assertEqual(default_budget.max_requests, 200)
+        self.assertEqual(default_budget.max_runtime_seconds, 900)
+        self.assertEqual(default_budget.request_timeout_seconds, 15)
+        for _ in range(200):
+            default_budget.reserve_request()
+        with self.assertRaisesRegex(main.FeedBudgetExceeded, "request_limit"):
+            default_budget.reserve_request()
+
+        now = [0.0]
+        budget = budget_type(
+            max_requests=2,
+            max_runtime_seconds=10,
+            request_timeout_seconds=15,
+            clock=lambda: now[0],
+        )
+        self.assertEqual(budget.reserve_request(), 10)
+        self.assertEqual(budget.reserve_request(), 10)
+        with self.assertRaisesRegex(Exception, "request"):
+            budget.reserve_request()
+        self.assertEqual(budget.requests_used, 2)
+
+        now[0] = 10.0
+        with self.assertRaisesRegex(Exception, "time"):
+            budget.check_time()
+
+    def test_failed_sources_do_not_send_a_completed_message(self):
+        bot = MagicMock()
+        twitter = MagicMock()
+        medium = MagicMock()
+        twitter.process.side_effect = RuntimeError("synthetic Twitter failure")
+        medium.fetch_and_process.side_effect = RuntimeError("synthetic Medium failure")
+        output = StringIO()
+
+        with (
+            patch.object(main, "SecurityBot", return_value=bot),
+            patch.object(main, "TwitterScraper", return_value=twitter),
+            patch.object(main, "MediumScraper", return_value=medium),
+            patch.object(main, "_read_feed_state", return_value=0),
+            patch.object(main, "_write_feed_state"),
+            patch.object(main, "_write_github_output"),
+            patch.object(main.time, "sleep"),
+            redirect_stdout(output),
+            redirect_stderr(output),
+        ):
+            main.main()
+
+        sent_texts = [str(call.args[0]) for call in bot.send_message.call_args_list]
+        self.assertFalse(any("completed" in text.lower() for text in sent_texts))
+
+
+if __name__ == "__main__":
+    unittest.main()

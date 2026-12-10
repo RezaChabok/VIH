@@ -1,21 +1,22 @@
 # VIH - Vulnerability Intelligence Hub
 
 An automated OSINT bot that collects security-related tweets and Medium
-articles, stores them in a persistent SQLite database to avoid duplicates,
+articles, stores them in a SQLAlchemy-backed database to avoid duplicates,
 and delivers fresh findings directly to your Telegram channel via two
-specialized bots. Fully automated with **GitHub Actions** and designed as a
-central **hub** for your daily vulnerability intelligence.
+specialized bots. The repository includes a GitHub Actions workflow configured
+for scheduled runs; remote activation has not been verified. VIH is designed as
+a central **hub** for vulnerability intelligence.
 
 ## ✨ Features
 
 - **Multi‑source collection** – Twitter (via RapidAPI) and Medium (via
   RapidAPI article search + info endpoints)
-- **Smart deduplication** – SQLAlchemy + SQLite with a **persistent cache**
-  between workflow runs, so you never see the same item twice
+- **Smart deduplication** – SQLAlchemy with SQLite by default, PostgreSQL in
+  Docker Compose, and best-effort GitHub Actions cache snapshots
 - **Dual Telegram bots** – One bot for Twitter, another for Medium, both
   sending to the same chat
-- **Fully automated** – GitHub Actions CI/CD pipeline runs the hub **every
-  day at 6:00 UTC** (9:30 AM Iran time)
+- **Scheduled workflow configured** – the checked-in workflow defines a daily
+  run at 6:00 UTC; whether the remote workflow is enabled has not been verified
 - **Resilient architecture** – Multi‑method extraction for Twitter, two‑step
   lookup for Medium, automatic fallbacks, and comprehensive error handling
 - **Easy local development** – Docker Compose for a quick start, or run
@@ -37,8 +38,15 @@ VIH/
 ├── Dockerfile
 ├── requirements.txt
 ├── .env.example               # Template for required environment variables
-└── .github/workflows/
-    └── daily_security_feed.yml
+├── .github/workflows/
+│   └── daily_security_feed.yml
+├── vih_rag/                    # Local-only FTS5 retrieval MVP
+├── vih_ai/                     # Explicitly gated SIWC analysis PoC
+├── tests/
+│   ├── test_regressions.py
+│   └── test_rag_*.py
+└── docs/
+    └── RAG_USAGE.md
 ```
 
 ## ⚙️ How It Works
@@ -50,9 +58,9 @@ VIH/
      parses the JSON response with multi‑key extraction.
    * `medium_scraper.py` first searches for article IDs, then fetches
      full article details (title + URL) for each ID.
-3. **Deduplicate** – Before storing, the hub checks the SQLite database.
-   Items that already exist are skipped. The database file (`vih.db`)
-   is **persisted across runs** via GitHub Actions Cache.
+3. **Deduplicate** – Before storing, the hub checks the configured database.
+   GitHub Actions restores the latest matching SQLite cache snapshot and saves
+   a new run-specific snapshot after success; this is best-effort, not durable.
 4. **Notify** – New tweets are sent via `TELEGRAM_BOT1_TOKEN`, new Medium
    posts via `TELEGRAM_BOT2_TOKEN`, both to the same chat ID.
 
@@ -60,10 +68,11 @@ VIH/
 
 - **Runtime:** Python 3.10+
 - **HTTP:** `requests`
-- **Database:** SQLAlchemy + SQLite
+- **Database:** SQLAlchemy; SQLite is the default and PostgreSQL is used by
+  Docker Compose.
 - **Telegram:** `requests`‑based synchronous bot (no async overhead)
 - **Configuration:** `python-decouple` (secrets never committed)
-- **CI/CD:** GitHub Actions with scheduled daily runs
+- **CI/CD:** GitHub Actions workflow is configured with a daily schedule; remote activation is unverified
 - **Local dev:** Docker Compose
 
 ## 🔧 Quick Start (Local)
@@ -79,7 +88,8 @@ VIH/
 
    ```bash
    cp .env.example .env
-   # Edit .env with your real tokens (Telegram, RapidAPI)
+   # Edit .env with both Telegram tokens, both RapidAPI keys, the chat ID,
+   # and a strong DB_PASSWORD
    ```
 
 3. **Run with Docker Compose**
@@ -98,12 +108,33 @@ VIH/
    The hub will execute once. For local scheduling, use `cron` or
    `systemd timers`.
 
-## ☁️ Automated Execution (GitHub Actions)
+## 🧪 Tests
 
-The workflow `.github/workflows/daily_security_feed.yml` runs the hub
-**every day at 6:00 UTC**.
+Run the regression suite with:
 
-**Before the first run**, add these secrets to your GitHub repository
+```bash
+python -m unittest discover -s tests -v
+```
+
+## Optional local RAG retrieval
+
+A standalone, local-only SQLite FTS5 retrieval MVP is available as `python -m vih_rag.cli`. It ingests only a user-selected JSON file into a dedicated sidecar path and returns exact excerpts with citations. It auto-selects compact, balanced, or performance resource budgets, with a manual `--profile` override. It does not scrape, call a model, or auto-integrate with the main database, Telegram, or scheduled workflow. A separate manual-only GitHub Actions smoke workflow runs synthetic offline RAG tests; see `docs/RAG_USAGE.md`.
+
+VIH and TAPRepo install the same pinned `shared-rag-core` release directly from GitHub with their normal dependency installation. A new project can use that dependency too; see the [shared core repository](https://github.com/RezaChabok/shared-rag-core) for its API and adapter contract.
+
+## Optional SIWC analysis
+
+A one-item local analysis command exists in `vih_ai.cli`; it requires a local JSON file, an exact model ID, `--confirm-live`, and typing `ANALYZE`. It is not called by `main.py` or the daily GitHub Actions workflow and does not write to the database or Telegram. See `docs/SIWC_SETUP.md` for the consent and usage gates.
+
+## ☁️ Scheduled Workflow Configuration (GitHub Actions)
+
+The checked-in `.github/workflows/daily_security_feed.yml` configures a daily
+run at 6:00 UTC. This local file does not establish whether GitHub Actions is
+enabled or what the remote workflow's current status is. When enabled, this
+workflow runs the existing RapidAPI/Telegram pipeline; it does not invoke the
+optional SIWC `analyze` command.
+
+**If you enable this workflow**, configure these secrets in your GitHub repository
 (`Settings > Secrets and variables > Actions`):
 
 | Secret Name              | Description                                      |
@@ -114,11 +145,9 @@ The workflow `.github/workflows/daily_security_feed.yml` runs the hub
 | `RAPIDAPI_KEY`           | RapidAPI key for Twitter API                     |
 | `RAPIDAPI_KEY_MEDIUM`    | RapidAPI key for Medium API                      |
 
-The workflow also uses **GitHub Actions Cache** to persist the SQLite
-database (`vih.db`) between runs, ensuring deduplication works across
-days.
+When it runs, the workflow is configured to restore the latest matching SQLite snapshot before execution and save each successful run under a unique cache key. This avoids reusing an immutable key, but GitHub Actions cache is still best-effort state storage, not a durable database. For reliable long-term deduplication, configure `DATABASE_URL` to point to a persistent PostgreSQL service.
 
-## 📊 Database Schema (SQLite)
+## 📊 Database Schema
 
 Two tables keep the hub's memory:
 
@@ -134,8 +163,9 @@ Two tables keep the hub's memory:
   a last resort.
 - **Medium:** Two‑step RapidAPI flow (search → article info) completely
   bypasses Cloudflare and RSS parsing issues.
-- **Database:** SQLite is lightweight and fast; persistent cache in GitHub
-  Actions means no data loss between runs.
+- **Database:** SQLite is the lightweight default, while Docker Compose uses
+  PostgreSQL. GitHub Actions cache snapshots are best-effort and may be evicted;
+  use a persistent PostgreSQL service for durable cross-run deduplication.
 - **Error handling:** Every scraper and database operation is wrapped in
   try/except, so a single failure never stops the whole hub.
 
