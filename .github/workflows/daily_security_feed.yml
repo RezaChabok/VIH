@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: daily-security-feed-${{ github.ref }}
+  group: daily-security-feed
   cancel-in-progress: false
 
 permissions:
@@ -21,13 +21,34 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Restore prior database snapshot
-        id: cache-db
+      - name: Select database backend
+        id: db_mode
+        env:
+          VIH_DATABASE_URL: ${{ secrets.VIH_DATABASE_URL }}
+        run: |
+          if [ -n "${VIH_DATABASE_URL:-}" ]; then
+            echo "mode=persistent" >> "$GITHUB_OUTPUT"
+            echo "::notice::Using the configured persistent VIH database"
+          else
+            echo "mode=sqlite-cache" >> "$GITHUB_OUTPUT"
+            echo "::warning::VIH_DATABASE_URL is not configured; using the best-effort SQLite cache"
+          fi
+
+      - name: Restore feed cursor
+        id: cache-state
         uses: actions/cache/restore@v4
         with:
-          path: |
-            vih.db
-            .vih-feed-state.json
+          path: .vih-feed-state.json
+          key: vih-state-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vih-state-${{ runner.os }}-
+
+      - name: Restore SQLite database fallback
+        id: cache-db
+        if: steps.db_mode.outputs.mode == 'sqlite-cache'
+        uses: actions/cache/restore@v4
+        with:
+          path: vih.db
           key: vih-db-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             vih-db-${{ runner.os }}-
@@ -44,9 +65,61 @@ jobs:
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
 
+      - name: Start optional PythonAnywhere PostgreSQL tunnel
+        if: steps.db_mode.outputs.mode == 'persistent'
+        env:
+          PA_SSH_HOST: ${{ secrets.PYTHONANYWHERE_SSH_HOST }}
+          PA_SSH_USERNAME: ${{ secrets.PYTHONANYWHERE_SSH_USERNAME }}
+          PA_SSH_PRIVATE_KEY: ${{ secrets.PYTHONANYWHERE_SSH_PRIVATE_KEY }}
+          PA_SSH_KNOWN_HOSTS: ${{ secrets.PYTHONANYWHERE_SSH_KNOWN_HOSTS }}
+          PA_POSTGRES_HOST: ${{ secrets.PYTHONANYWHERE_POSTGRES_HOST }}
+        run: |
+          if [ -z "${PA_SSH_HOST:-}" ]; then
+            echo "No SSH tunnel configured; using the host in VIH_DATABASE_URL directly."
+            exit 0
+          fi
+          if [ -z "${PA_SSH_USERNAME:-}" ] || [ -z "${PA_SSH_PRIVATE_KEY:-}" ] || [ -z "${PA_SSH_KNOWN_HOSTS:-}" ] || [ -z "${PA_POSTGRES_HOST:-}" ]; then
+            echo "::error::PythonAnywhere tunnel secrets are incomplete."
+            exit 1
+          fi
+          install -d -m 700 "$RUNNER_TEMP/pa-ssh"
+          printf '%s\n' "$PA_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/pa-ssh/id_ed25519"
+          chmod 600 "$RUNNER_TEMP/pa-ssh/id_ed25519"
+          printf '%s\n' "$PA_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/pa-ssh/known_hosts"
+          ssh -f -N \
+            -i "$RUNNER_TEMP/pa-ssh/id_ed25519" \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/pa-ssh/known_hosts" \
+            -o ConnectTimeout=15 \
+            -o ExitOnForwardFailure=yes \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=3 \
+            -L "127.0.0.1:15432:${PA_POSTGRES_HOST}:5432" \
+            "$PA_SSH_USERNAME@$PA_SSH_HOST"
+          echo "PythonAnywhere database tunnel is ready."
+
+      - name: Check persistent database connection
+        if: steps.db_mode.outputs.mode == 'persistent'
+        env:
+          DATABASE_URL: ${{ secrets.VIH_DATABASE_URL }}
+        run: |
+          python - <<'PY'
+          from database import engine
+
+          try:
+              with engine.connect() as connection:
+                  connection.exec_driver_sql("SELECT 1")
+          except Exception as exc:
+              print(f"Persistent database connection failed: {type(exc).__name__}")
+              raise SystemExit(1)
+          print("Persistent database connection is ready.")
+          PY
+
       - name: Snapshot RAG source IDs
         env:
-          DATABASE_URL: sqlite:///vih.db
+          DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
         run: python -m vih_rag.export_feed snapshot --output "$RUNNER_TEMP/vih-feed-before.json"
 
       - name: Run VIH Bot
@@ -54,7 +127,7 @@ jobs:
         continue-on-error: true
         env:
           FEED_STATE_PATH: .vih-feed-state.json
-          DATABASE_URL: sqlite:///vih.db
+          DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
           TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
           TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -65,7 +138,7 @@ jobs:
       - name: Export new feed entries for RAG
         id: rag_export
         env:
-          DATABASE_URL: sqlite:///vih.db
+          DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
         run: >-
           python -m vih_rag.export_feed export
           --snapshot-before "$RUNNER_TEMP/vih-feed-before.json"
@@ -87,22 +160,32 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python -m vih_rag.export_feed send --input dist/vih-rag-feed.json
 
-      - name: Save complete database snapshot
+      - name: Save complete feed cursor
         if: always() && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          path: |
-            vih.db
-            .vih-feed-state.json
-          key: ${{ steps.cache-db.outputs.cache-primary-key }}
+          path: .vih-feed-state.json
+          key: ${{ steps.cache-state.outputs.cache-primary-key }}
 
-      - name: Save explicitly partial database checkpoint
+      - name: Save partial feed cursor
         if: always() && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'
         uses: actions/cache/save@v4
         with:
-          path: |
-            vih.db
-            .vih-feed-state.json
+          path: .vih-feed-state.json
+          key: ${{ steps.cache-state.outputs.cache-primary-key }}
+
+      - name: Save complete SQLite fallback snapshot
+        if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: vih.db
+          key: ${{ steps.cache-db.outputs.cache-primary-key }}
+
+      - name: Save partial SQLite fallback checkpoint
+        if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'
+        uses: actions/cache/save@v4
+        with:
+          path: vih.db
           key: ${{ steps.cache-db.outputs.cache-primary-key }}
 
       - name: Fail job unless feed completed

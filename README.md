@@ -150,6 +150,16 @@ invoke the optional SIWC `analyze` command or write to the local RAG database.
 | `RAPIDAPI_KEY`           | RapidAPI key for Twitter API                     |
 | `RAPIDAPI_KEY_MEDIUM`    | RapidAPI key for Medium API                      |
 
+For durable deduplication across GitHub-hosted runners, configure the optional
+`VIH_DATABASE_URL` Actions secret with a PostgreSQL connection string. Without
+it, the workflow falls back to a best-effort SQLite cache; cache eviction can
+make old feed items appear new again. For a PythonAnywhere PostgreSQL database,
+the workflow can open an SSH tunnel when these additional Actions secrets are
+configured: `PYTHONANYWHERE_SSH_HOST`, `PYTHONANYWHERE_SSH_USERNAME`,
+`PYTHONANYWHERE_SSH_PRIVATE_KEY`, `PYTHONANYWHERE_SSH_KNOWN_HOSTS`, and
+`PYTHONANYWHERE_POSTGRES_HOST`. In that setup, `VIH_DATABASE_URL` must point to
+`127.0.0.1:15432`. Never commit database credentials or private keys.
+
 When it runs, the workflow is configured to restore the latest matching SQLite snapshot before execution and save each successful run under a unique cache key. This avoids reusing an immutable key, but GitHub Actions cache is still best-effort state storage, not a durable database. For reliable long-term deduplication, configure `DATABASE_URL` to point to a persistent PostgreSQL service.
 
 ## 📊 Database Schema

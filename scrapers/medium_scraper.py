@@ -7,12 +7,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from config import RAPIDAPI_KEY_MEDIUM
 from database import Post, get_session
 from feed_control import FeedBudgetExceeded, FeedRunBudget
+from url_identity import canonicalize_medium_url
 
 
 class MediumScraper:
     def __init__(self, request_budget: FeedRunBudget | None = None):
         self.base_url = "https://medium2.p.rapidapi.com"
         self.request_budget = request_budget
+        self._known_canonical_links: set[str] | None = None
         self.headers = {
             "x-rapidapi-key": RAPIDAPI_KEY_MEDIUM,
             "x-rapidapi-host": "medium2.p.rapidapi.com"
@@ -38,14 +40,22 @@ class MediumScraper:
                     continue
 
                 title = post.get("title")
-                link = post.get("url")
+                raw_link = post.get("url")
+                link = canonicalize_medium_url(raw_link) if isinstance(raw_link, str) else None
                 if not title or not link:
                     success = False
                     continue
 
                 try:
-                    existing = session.query(Post).filter_by(link=link).first()
-                    if not existing:
+                    if self._known_canonical_links is None:
+                        stored_links = session.query(Post.link).all()
+                        self._known_canonical_links = {
+                            canonical
+                            for (stored_link,) in stored_links
+                            if (canonical := canonicalize_medium_url(stored_link)) is not None
+                        }
+
+                    if link not in self._known_canonical_links:
                         if self.request_budget:
                             self.request_budget.check_time()
                         if not bot.send_message(f"{title}\n{link}", bot_number=2):
@@ -54,6 +64,7 @@ class MediumScraper:
                         else:
                             session.add(Post(link=link, title=title))
                             session.commit()
+                            self._known_canonical_links.add(link)
                 except SQLAlchemyError as exc:
                     print(f"DB error for '{title}': {type(exc).__name__}", file=sys.stderr)
                     session.rollback()
