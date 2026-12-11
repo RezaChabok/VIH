@@ -10,8 +10,8 @@ class FeedWorkflowTests(unittest.TestCase):
         self.assertIn("id: feed", workflow)
         self.assertIn("continue-on-error: true", workflow)
         self.assertIn(".vih-feed-state.json", workflow)
-        complete_step = workflow.index("- name: Save complete database snapshot")
-        partial_step = workflow.index("- name: Save explicitly partial database checkpoint")
+        complete_step = workflow.index("- name: Save complete feed cursor")
+        partial_step = workflow.index("- name: Save partial feed cursor")
         self.assertLess(complete_step, partial_step)
         self.assertIn(
             "if: always() && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'",
@@ -23,21 +23,25 @@ class FeedWorkflowTests(unittest.TestCase):
         )
         self.assertIn("- name: Fail job unless feed completed", workflow)
 
-
-    def test_failed_run_does_not_save_any_database_snapshot(self):
+    def test_sqlite_snapshots_are_limited_to_complete_or_explicitly_partial_runs(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("uses: actions/cache/save@v4"), 2)
+        self.assertEqual(workflow.count("uses: actions/cache/save@v4"), 5)
+
+        complete_snapshot = workflow.index("- name: Save complete SQLite fallback snapshot")
+        partial_snapshot = workflow.index("- name: Save partial SQLite fallback checkpoint")
+        fail_step = workflow.index("- name: Fail job unless feed completed")
+        self.assertLess(complete_snapshot, partial_snapshot)
         self.assertIn(
-            "if: always() && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'",
-            workflow,
+            "if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'",
+            workflow[complete_snapshot:partial_snapshot],
         )
         self.assertIn(
-            "if: always() && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'",
-            workflow,
+            "if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'",
+            workflow[partial_snapshot:fail_step],
         )
         self.assertIn(
             "if: always() && (steps.feed.outputs.status != 'complete' || steps.feed.outcome != 'success')",
-            workflow,
+            workflow[fail_step:],
         )
 
 
