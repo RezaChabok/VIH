@@ -11,6 +11,8 @@ from vih_rag.resources import PROFILE_NAMES, ResourceProfile, resolve_resource_p
 from vih_rag.store import LocalRAGStore, RAGError, validate_article
 
 INPUT_METADATA_ALLOWANCE_BYTES = 64 * 1024
+MAX_BATCH_INPUT_BYTES = 32 * 1024 * 1024
+MAX_BATCH_ARTICLES = 5000
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -19,9 +21,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    ingest = subparsers.add_parser("ingest", help="index one local JSON article")
+    ingest = subparsers.add_parser("ingest", help="index one local JSON article or bundle")
     ingest.add_argument("--db", required=True, help="dedicated local RAG SQLite file (not the VIH application DB)")
-    ingest.add_argument("--input", required=True, help="UTF-8 JSON article file")
+    ingest.add_argument("--input", required=True, help="UTF-8 JSON article object or array file")
     ingest.add_argument(
         "--profile",
         choices=PROFILE_NAMES,
@@ -51,8 +53,11 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_article_file(path: str, profile: ResourceProfile) -> dict:
-    max_input_file_bytes = profile.max_article_bytes + INPUT_METADATA_ALLOWANCE_BYTES
+def _load_article_file(path: str, profile: ResourceProfile) -> dict | list[dict]:
+    max_input_file_bytes = max(
+        profile.max_article_bytes + INPUT_METADATA_ALLOWANCE_BYTES,
+        MAX_BATCH_INPUT_BYTES,
+    )
     try:
         article_path = Path(path).expanduser()
         if not article_path.is_file():
@@ -69,9 +74,16 @@ def _load_article_file(path: str, profile: ResourceProfile) -> dict:
         value = json.loads(raw.decode("utf-8", errors="strict"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise RAGError("Article input file must contain valid UTF-8 JSON within the parser nesting limit") from exc
-    if not isinstance(value, dict):
-        raise RAGError("Article input file must contain one JSON object")
-    return validate_article(value, max_article_bytes=profile.max_article_bytes)
+    if isinstance(value, dict):
+        return validate_article(value, max_article_bytes=profile.max_article_bytes)
+    if isinstance(value, list):
+        if len(value) > MAX_BATCH_ARTICLES:
+            raise RAGError(f"Article bundle exceeds the {MAX_BATCH_ARTICLES}-article limit")
+        return [
+            validate_article(article, max_article_bytes=profile.max_article_bytes)
+            for article in value
+        ]
+    raise RAGError("Article input file must contain one JSON object or an array of article objects")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -82,9 +94,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise RAGError("CLI requires a persistent file path; :memory: is lost when the command exits")
         profile = resolve_resource_profile(args.profile)
         if args.command == "ingest":
-            article = _load_article_file(args.input, profile)
+            loaded = _load_article_file(args.input, profile)
+            is_bundle = isinstance(loaded, list)
+            articles = loaded if is_bundle else [loaded]
+            if not articles:
+                print(json.dumps({"status": "empty", "article_count": 0}, sort_keys=True))
+                return 0
             with LocalRAGStore(args.db, profile=profile) as store:
-                result = store.ingest_article(article)
+                results = [store.ingest_article(article) for article in articles]
+            result = (
+                {"status": "ingested", "article_count": len(results), "results": results}
+                if is_bundle
+                else results[0]
+            )
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 0
 

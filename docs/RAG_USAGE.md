@@ -1,13 +1,13 @@
 # Lightweight local RAG: usage guide
 
-This guide shows how to ingest one local article into a private SQLite sidecar, select an automatic or manual resource profile, and retrieve cited excerpts. The current system is a lightweight lexical retriever, not an LLM answer generator.
+This guide shows how to ingest one or more local articles into a private SQLite sidecar, select an automatic or manual resource profile, and retrieve cited excerpts. The current system is a lightweight lexical retriever, not an LLM answer generator.
 
 ## Requirements
 
 - Python 3.10 or newer, run from the repository root.
 - Installing VIH's pinned `requirements.txt` also installs the shared RAG core release from GitHub.
 - SQLite with FTS5 enabled. The local shared package has no third-party runtime dependency, and no model download is needed.
-- A local JSON file containing one article in the schema below. A Telegram attachment is not imported automatically; prepare or convert it to this schema first.
+- A local JSON file containing one article object or an array of article objects in the schema below. A Telegram attachment is not imported automatically; download it, then select it with the CLI.
 
 Check the CLI and its options with:
 
@@ -17,16 +17,16 @@ python -m vih_rag.cli --help
 
 ## Safety and integration boundary
 
-- Ingestion reads one JSON file explicitly selected by the user. It never fetches a URL or calls RapidAPI, OpenAI, Telegram, or another network service.
+- Ingestion reads one JSON file explicitly selected by the user. It never fetches a URL or calls RapidAPI, OpenAI, Telegram, or another network service. GitHub Actions can export newly collected feed rows to an artifact and send that same JSON file to the configured Telegram chat; local ingestion remains a separate explicit action.
 - Data is stored in a separate SQLite sidecar selected with `--db`. The tool does not read or auto-select the app database configuration, and it refuses to initialize any pre-existing unmarked SQLite file (including an empty one). Choose a new dedicated path; do not pass `security_feed.db` or another configured application DB.
 - The database parent must be current-user-owned and not group/world writable. New database files are created with mode `0600`; shared writable directories are rejected. Back up the sidecar separately if needed.
-- The RAG CLI is not called by `main.py`, the scraper pipeline, the daily/scheduled workflow, cron, or Telegram. The separate manual smoke workflow runs synthetic offline tests only.
+- The RAG CLI is not called by `main.py`, the scraper pipeline, or the daily/scheduled workflow. The daily workflow only exports newly collected rows; the separate manual smoke workflow runs synthetic offline tests only.
 - `vih_rag.analyzer_bridge.analyze_search_results` is an optional Python API, not a CLI command or automatic integration. It requires a caller-injected provider; its tests use a mock and make no network calls.
 - Article text is untrusted. The existing analyzer marks excerpts as untrusted evidence, validates its JSON output and supplied evidence IDs, and the bridge maps validated evidence IDs back to FTS5 citations. This does not independently verify every generated claim.
 
 ## Input JSON
 
-The input must be one UTF-8 JSON object with these fields:
+The input can be one UTF-8 JSON object or a JSON array of such objects. Each article must have these fields:
 
 ```json
 {
@@ -39,7 +39,7 @@ The input must be one UTF-8 JSON object with these fields:
 }
 ```
 
-`article_id` must match `[A-Za-z0-9._:-]{1,128}` so generated citations remain unambiguous. `published_at` is optional and may be an empty string. `article_id`, `title`, `source`, `url`, and non-empty `text` are required. The URL must be HTTP(S), but is stored only as citation metadata; it is not fetched. Absolute per-article caps are 2 MiB, 100,000 whitespace-delimited tokens, 16,384 characters per token, and 512 chunks; the `compact` profile applies lower limits. The input file is size-limited before JSON parsing.
+`article_id` must match `[A-Za-z0-9._:-]{1,128}` so generated citations remain unambiguous. `published_at` is optional and may be an empty string. `article_id`, `title`, `source`, `url`, and non-empty `text` are required for every item. The URL must be HTTP(S), but is stored only as citation metadata; it is not fetched. Absolute per-article caps are 2 MiB, 100,000 whitespace-delimited tokens, 16,384 characters per token, and 512 chunks; the `compact` profile applies lower limits. Batch files are limited to 5,000 articles and 32 MiB before JSON parsing.
 
 ## Use
 
@@ -51,6 +51,8 @@ python -m vih_rag.cli ingest \
   --input ./article.json \
   --profile auto
 ```
+
+The same command accepts the `vih-rag-feed.json` bundle downloaded from the **Daily Security Feed** run's Artifacts section or its Telegram attachment. It validates every item before ingestion; duplicate article IDs are updated safely. The workflow currently stores full text for X posts, while Medium records contain only title and URL, so those entries are indexed by title until VIH stores more Medium content.
 
 Search the local corpus:
 

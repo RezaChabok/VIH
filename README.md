@@ -118,7 +118,7 @@ python -m unittest discover -s tests -v
 
 ## Optional local RAG retrieval
 
-A standalone, local-only SQLite FTS5 retrieval MVP is available as `python -m vih_rag.cli`. It ingests only a user-selected JSON file into a dedicated sidecar path and returns exact excerpts with citations. It auto-selects compact, balanced, or performance resource budgets, with a manual `--profile` override. It does not scrape, call a model, or auto-integrate with the main database, Telegram, or scheduled workflow. A separate manual-only GitHub Actions smoke workflow runs synthetic offline RAG tests; see `docs/RAG_USAGE.md`.
+A standalone SQLite FTS5 retrieval MVP is available as `python -m vih_rag.cli`. It ingests a user-selected JSON article or bundle into a dedicated sidecar path and returns exact excerpts with citations. It auto-selects compact, balanced, or performance resource budgets, with a manual `--profile` override. The daily workflow exports only newly collected feed entries as a downloadable `vih-rag-feed.json` artifact and sends the bundle to the configured Telegram chat; local RAG ingestion remains an explicit action. A separate manual-only GitHub Actions smoke workflow runs synthetic offline RAG tests; see `docs/RAG_USAGE.md`.
 
 VIH and TAPRepo install the same pinned `shared-rag-core` release directly from GitHub with their normal dependency installation. A new project can use that dependency too; see the [shared core repository](https://github.com/RezaChabok/shared-rag-core) for its API and adapter contract.
 
@@ -135,8 +135,9 @@ A one-item local analysis command exists in `vih_ai.cli`; it requires a local JS
 The checked-in `.github/workflows/daily_security_feed.yml` configures a daily
 run at 6:00 UTC. This local file does not establish whether GitHub Actions is
 enabled or what the remote workflow's current status is. When enabled, this
-workflow runs the existing RapidAPI/Telegram pipeline; it does not invoke the
-optional SIWC `analyze` command.
+workflow runs the existing RapidAPI/Telegram pipeline and exports new feed
+entries to the `vih-rag-feed` artifact and configured Telegram chat; it does not
+invoke the optional SIWC `analyze` command or write to the local RAG database.
 
 **If you enable this workflow**, configure these secrets in your GitHub repository
 (`Settings > Secrets and variables > Actions`):

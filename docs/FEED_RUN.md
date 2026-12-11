@@ -24,7 +24,7 @@ Each scraper returns an explicit success/failure result. A successful response w
 
 The local state file defaults to `.vih-feed-state.json` (override with `FEED_STATE_PATH`). It records the run status, request count, number of completed keywords, failures, and next keyword index. The file is ignored by Git. A partial checkpoint includes that status file, so a restored checkpoint is not represented as a successful run. GitHub Actions cache remains an evictable, immutable snapshot mechanism—not durable database storage.
 
-The workflow serializes runs per Git ref. It restores the prior feed database/state before the run and saves only when both the emitted status and step exit outcome agree: `complete` plus a successful step, or `partial` plus the expected nonzero partial exit. A status/exit mismatch fails the job and saves no complete snapshot; `failed` runs do not save. RAG's separate SQLite sidecar is not part of this cache path.
+The workflow serializes runs per Git ref. It restores the prior feed database/state before the run and saves only when both the emitted status and step exit outcome agree: `complete` plus a successful step, or `partial` plus the expected nonzero partial exit. A status/exit mismatch fails the job and saves no complete snapshot; `failed` runs do not save. Newly stored feed rows are exported as a JSON bundle for artifact download and Telegram delivery; RAG's separate SQLite sidecar is not part of this cache path and still requires explicit local ingestion.
 
 ## Verification boundary
 

@@ -44,6 +44,11 @@ jobs:
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
 
+      - name: Snapshot RAG source IDs
+        env:
+          DATABASE_URL: sqlite:///vih.db
+        run: python -m vih_rag.export_feed snapshot --output "$RUNNER_TEMP/vih-feed-before.json"
+
       - name: Run VIH Bot
         id: feed
         continue-on-error: true
@@ -56,6 +61,31 @@ jobs:
           RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
           RAPIDAPI_KEY_MEDIUM: ${{ secrets.RAPIDAPI_KEY_MEDIUM }}
         run: python main.py
+
+      - name: Export new feed entries for RAG
+        id: rag_export
+        env:
+          DATABASE_URL: sqlite:///vih.db
+        run: >-
+          python -m vih_rag.export_feed export
+          --snapshot-before "$RUNNER_TEMP/vih-feed-before.json"
+          --output dist/vih-rag-feed.json
+
+      - name: Upload RAG JSON artifact
+        if: always() && steps.rag_export.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vih-rag-feed-${{ github.run_id }}
+          path: dist/vih-rag-feed.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Send RAG JSON to Telegram
+        if: steps.rag_export.outputs.article_count != '0'
+        env:
+          TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m vih_rag.export_feed send --input dist/vih-rag-feed.json
 
       - name: Save complete database snapshot
         if: always() && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'
