@@ -1,6 +1,7 @@
-from sqlalchemy import Column, BigInteger, String, create_engine
+from sqlalchemy import BigInteger, Column, String, Text, create_engine, inspect
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy import text as sql_text
 import os
 
 
@@ -35,9 +36,14 @@ class Post(Base):
     __tablename__ = 'posts'
     link = Column(String, primary_key=True)
     title = Column(String)
+    content = Column(Text, nullable=True)
 
 engine = create_database_engine()
 Base.metadata.create_all(engine)
+with engine.begin() as connection:
+    post_columns = {column['name'] for column in inspect(connection).get_columns('posts')}
+    if 'content' not in post_columns:
+        connection.execute(sql_text('ALTER TABLE posts ADD COLUMN content TEXT'))
 Session = sessionmaker(bind=engine)
 
 def get_session():

@@ -118,13 +118,13 @@ python -m unittest discover -s tests -v
 
 ## Optional local RAG retrieval
 
-A standalone SQLite FTS5 retrieval MVP is available as `python -m vih_rag.cli`. It ingests a user-selected JSON article or bundle into a dedicated sidecar path and returns exact excerpts with citations. It auto-selects compact, balanced, or performance resource budgets, with a manual `--profile` override. The daily workflow exports only newly collected feed entries as a downloadable `vih-rag-feed.json` artifact and sends the bundle to the configured Telegram chat; local RAG ingestion remains an explicit action. A separate manual-only GitHub Actions smoke workflow runs synthetic offline RAG tests; see `docs/RAG_USAGE.md`.
+A standalone SQLite FTS5 retrieval MVP is available as `python -m vih_rag.cli`. It ingests a user-selected JSON article or bundle into a dedicated sidecar path and returns exact excerpts with citations. It auto-selects compact, balanced, or performance resource budgets, with a manual `--profile` override. The daily workflow still exports new feed entries as a `vih-rag-feed.json` artifact and sends it to Telegram. When configured, it also upserts all new or changed VIH records to TAPRepo's central RAG API; sync state is cached only after all batches succeed. The local sidecar CLI remains available for offline use. A separate manual-only GitHub Actions smoke workflow runs synthetic offline RAG tests; see `docs/RAG_USAGE.md`.
 
 VIH and TAPRepo install the same pinned `shared-rag-core` release directly from GitHub with their normal dependency installation. A new project can use that dependency too; see the [shared core repository](https://github.com/RezaChabok/shared-rag-core) for its API and adapter contract.
 
 ## Optional Pentest Workbench dashboard
 
-The TAPRepo dashboard can display VIH's existing feed and local FTS5 RAG sidecar as a separate, read-only module. It does not import or run VIH's scraper, Telegram, or AI provider code. To connect it, configure the TAPRepo `API/.env` with `VIH_DATABASE_URL` for this project's SQLite database or PostgreSQL connection, and optionally `VIH_RAG_DB_PATH` for the existing local RAG SQLite file. The dashboard reads both stores without initializing or migrating them. PostgreSQL connections require the TAPRepo `vih-postgres` extra and a read-only database role. Authenticated read endpoints are under `/api/v1/vih/`; see TAPRepo's `docs/architecture/VIH_DASHBOARD_INTEGRATION.md` for the API contract.
+The TAPRepo dashboard can serve VIH's feed and RAG from its own SQLite database. The daily workflow writes through `POST /api/v1/vih/ingest/` with a dedicated token; TAPRepo chunks, indexes, and upserts records centrally. The scraper and Telegram code remain in VIH. `VIH_DATABASE_URL` and `VIH_RAG_DB_PATH` are optional read-only adapters for local development only. Authenticated agent read endpoints are under `/api/v1/vih/`; see TAPRepo's `docs/architecture/VIH_DASHBOARD_INTEGRATION.md` for setup.
 
 ## Optional SIWC analysis
 
@@ -136,8 +136,10 @@ The checked-in `.github/workflows/daily_security_feed.yml` configures a daily
 run at 6:00 UTC. This local file does not establish whether GitHub Actions is
 enabled or what the remote workflow's current status is. When enabled, this
 workflow runs the existing RapidAPI/Telegram pipeline and exports new feed
-entries to the `vih-rag-feed` artifact and configured Telegram chat; it does not
-invoke the optional SIWC `analyze` command or write to the local RAG database.
+entries to the `vih-rag-feed` artifact and configured Telegram chat. If
+`TAPREPO_BASE_URL` and `TAPREPO_VIH_INGEST_TOKEN` are configured as Actions
+secrets, it also syncs new/changed articles to the central TAPRepo RAG API. It
+does not invoke the optional SIWC `analyze` command.
 
 **If you enable this workflow**, configure these secrets in your GitHub repository
 (`Settings > Secrets and variables > Actions`):
@@ -160,7 +162,7 @@ configured: `PYTHONANYWHERE_SSH_HOST`, `PYTHONANYWHERE_SSH_USERNAME`,
 `PYTHONANYWHERE_POSTGRES_HOST`. In that setup, `VIH_DATABASE_URL` must point to
 `127.0.0.1:15432`. Never commit database credentials or private keys.
 
-When it runs, the workflow is configured to restore the latest matching SQLite snapshot before execution and save each successful run under a unique cache key. This avoids reusing an immutable key, but GitHub Actions cache is still best-effort state storage, not a durable database. For reliable long-term deduplication, configure `DATABASE_URL` to point to a persistent PostgreSQL service.
+When it runs, the workflow restores the latest matching SQLite snapshot and feed cursor before execution, then saves successful snapshots under unique cache keys. These caches are best-effort. The TAPRepo sync cursor is independent and only advances after the central API confirms every batch. For reliable long-term feed deduplication, configure `DATABASE_URL` to point to a persistent database; the central TAPRepo corpus itself is stored in its own SQLite file.
 
 ## 📊 Database Schema
 

@@ -2,6 +2,7 @@ import sys
 import time
 
 import requests
+from bs4 import BeautifulSoup
 from sqlalchemy.exc import SQLAlchemyError
 
 from config import RAPIDAPI_KEY_MEDIUM
@@ -10,11 +11,32 @@ from feed_control import FeedBudgetExceeded, FeedRunBudget
 from url_identity import canonicalize_medium_url
 
 
+MAX_STORED_ARTICLE_BYTES = 256 * 1024
+
+
+def _article_content(post):
+    """Extract bounded text only from fields returned by the configured API."""
+    for field in ("content", "body", "text", "description", "summary"):
+        value = post.get(field)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        content = BeautifulSoup(value, "html.parser").get_text(" ", strip=True)
+        if not content:
+            continue
+        encoded = content.encode("utf-8")
+        if len(encoded) > MAX_STORED_ARTICLE_BYTES:
+            marker = "\n[Medium content truncated by VIH]"
+            budget = MAX_STORED_ARTICLE_BYTES - len(marker.encode("utf-8"))
+            content = encoded[:budget].decode("utf-8", errors="ignore").rstrip() + marker
+        return content
+    return ""
+
+
 class MediumScraper:
     def __init__(self, request_budget: FeedRunBudget | None = None):
         self.base_url = "https://medium2.p.rapidapi.com"
         self.request_budget = request_budget
-        self._known_canonical_links: set[str] | None = None
+        self._stored_link_by_canonical: dict[str, str] | None = None
         self.headers = {
             "x-rapidapi-key": RAPIDAPI_KEY_MEDIUM,
             "x-rapidapi-host": "medium2.p.rapidapi.com"
@@ -39,32 +61,50 @@ class MediumScraper:
                     success = False
                     continue
 
-                title = post.get("title")
+                raw_title = post.get("title")
+                title = raw_title.strip() if isinstance(raw_title, str) else ""
                 raw_link = post.get("url")
                 link = canonicalize_medium_url(raw_link) if isinstance(raw_link, str) else None
                 if not title or not link:
                     success = False
                     continue
+                content = _article_content(post)
 
                 try:
-                    if self._known_canonical_links is None:
+                    if self._stored_link_by_canonical is None:
+                        self._stored_link_by_canonical = {}
                         stored_links = session.query(Post.link).all()
-                        self._known_canonical_links = {
-                            canonical
-                            for (stored_link,) in stored_links
-                            if (canonical := canonicalize_medium_url(stored_link)) is not None
-                        }
+                        for (stored_link,) in stored_links:
+                            canonical = canonicalize_medium_url(stored_link)
+                            if canonical is not None:
+                                self._stored_link_by_canonical.setdefault(canonical, stored_link)
 
-                    if link not in self._known_canonical_links:
+                    stored_link = self._stored_link_by_canonical.get(link)
+                    stored_post = (
+                        session.query(Post).filter_by(link=stored_link).one_or_none()
+                        if stored_link is not None
+                        else None
+                    )
+                    if stored_post is None:
                         if self.request_budget:
                             self.request_budget.check_time()
                         if not bot.send_message(f"{title}\n{link}", bot_number=2):
                             print(f"Telegram delivery failed for '{title}'; will retry later", file=sys.stderr)
                             success = False
                         else:
-                            session.add(Post(link=link, title=title))
+                            session.add(Post(link=link, title=title, content=content or None))
                             session.commit()
-                            self._known_canonical_links.add(link)
+                            self._stored_link_by_canonical[link] = link
+                    else:
+                        changed = False
+                        if stored_post.title != title:
+                            stored_post.title = title
+                            changed = True
+                        if content and stored_post.content != content:
+                            stored_post.content = content
+                            changed = True
+                        if changed:
+                            session.commit()
                 except SQLAlchemyError as exc:
                     print(f"DB error for '{title}': {type(exc).__name__}", file=sys.stderr)
                     session.rollback()

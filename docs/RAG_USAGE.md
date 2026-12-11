@@ -17,10 +17,10 @@ python -m vih_rag.cli --help
 
 ## Safety and integration boundary
 
-- Ingestion reads one JSON file explicitly selected by the user. It never fetches a URL or calls RapidAPI, OpenAI, Telegram, or another network service. GitHub Actions can export newly collected feed rows to an artifact and send that same JSON file to the configured Telegram chat; local ingestion remains a separate explicit action.
+- The local CLI reads one JSON file explicitly selected by the user. It never fetches a URL or calls RapidAPI, OpenAI, Telegram, or another network service. GitHub Actions exports newly collected feed rows to an artifact and Telegram. If TAPRepo sync secrets are configured, a separate `sync` command posts new/changed rows to the central TAPRepo API; this does not use or alter the local sidecar.
 - Data is stored in a separate SQLite sidecar selected with `--db`. The tool does not read or auto-select the app database configuration, and it refuses to initialize any pre-existing unmarked SQLite file (including an empty one). Choose a new dedicated path; do not pass `security_feed.db` or another configured application DB.
 - The database parent must be current-user-owned and not group/world writable. New database files are created with mode `0600`; shared writable directories are rejected. Back up the sidecar separately if needed.
-- The RAG CLI is not called by `main.py`, the scraper pipeline, or the daily/scheduled workflow. The daily workflow only exports newly collected rows; the separate manual smoke workflow runs synthetic offline tests only.
+- The local RAG CLI is not called by `main.py` or the scraper pipeline. The daily workflow can call the bounded TAPRepo sync client after feed collection; the separate manual smoke workflow still runs synthetic offline tests only.
 - `vih_rag.analyzer_bridge.analyze_search_results` is an optional Python API, not a CLI command or automatic integration. It requires a caller-injected provider; its tests use a mock and make no network calls.
 - Article text is untrusted. The existing analyzer marks excerpts as untrusted evidence, validates its JSON output and supplied evidence IDs, and the bridge maps validated evidence IDs back to FTS5 citations. This does not independently verify every generated claim.
 
@@ -52,7 +52,7 @@ python -m vih_rag.cli ingest \
   --profile auto
 ```
 
-The same command accepts the `vih-rag-feed.json` bundle downloaded from the **Daily Security Feed** run's Artifacts section or its Telegram attachment. It validates every item before ingestion; duplicate article IDs are updated safely. The workflow currently stores full text for X posts, while Medium records contain only title and URL, so those entries are indexed by title until VIH stores more Medium content.
+The same command accepts the `vih-rag-feed.json` bundle downloaded from the **Daily Security Feed** run's Artifacts section or its Telegram attachment. It validates every item before ingestion; duplicate article IDs are updated safely. X posts include their available text. Medium entries include article text/description when the RapidAPI response supplies it; otherwise they fall back to the title and URL metadata.
 
 Search the local corpus:
 
@@ -135,6 +135,13 @@ Automatic selection follows these rules:
 All profiles use the same local FTS5 retrieval; `performance` does not enable embeddings or an LLM. They only change the SQLite page-cache budget, ingestion caps, and search-result cap. Use an explicit profile to override detection. Auto-detection does not read container cgroup quotas, so set `--profile` manually inside a memory- or CPU-limited container.
 
 ## GitHub Actions smoke test
+
+The daily workflow can sync records to TAPRepo when the VIH repository has these Actions secrets:
+
+- `TAPREPO_BASE_URL`: the HTTPS origin of the TAPRepo deployment.
+- `TAPREPO_VIH_INGEST_TOKEN`: the same private token configured as `VIH_INGEST_TOKEN` on TAPRepo.
+
+The client sends no more than four articles and 1 MiB of text per batch. It records an article hash only after all batches succeed, so the next run retries safely after a partial network failure. TAPRepo's `article_id` upsert makes retries idempotent. Medium body text is stored only when it is returned by the configured API; otherwise only the title is indexed.
 
 The optional `.github/workflows/rag_smoke.yml` workflow is manual-only (`workflow_dispatch`). After it is committed to the repository's default branch, use Actions → RAG Offline Smoke Test → Run workflow. It runs the synthetic local ingest/search tests against temporary SQLite databases; it does not read a private corpus, access API secrets, contact external services, persist a database, or affect the daily feed. This validates the code on a GitHub-hosted runner, not an actual production RAG corpus.
 

@@ -1,6 +1,6 @@
 # طراحی RAG محلی VIH
 
-وضعیت: MVP محلی retrieval با SQLite FTS5 و پروفایل خودکار منابع پیاده‌سازی شده؛ benchmark واقعی و embedding/hybrid هنوز انجام نشده است. Workflow روزانه رکوردهای تازهٔ فید را به یک JSON bundle صادر می‌کند و آن را به‌عنوان Artifact و فایل تلگرام می‌فرستد؛ ingest در sidecar محلی همچنان دستی است و مستقیم از main DB انجام نمی‌شود. X متن کامل دارد، ولی Medium فعلاً فقط عنوان و URL ذخیره می‌کند. یک bridge اختیاری Python از نتایج FTS به analyzer موجود اضافه شده و با provider mock تست می‌شود؛ به CLI، SIWC زنده یا feed متصل نیست. دستورها و قرارداد ورودی در `docs/RAG_USAGE.md` هستند.
+وضعیت: MVP محلی retrieval با SQLite FTS5 و پروفایل خودکار منابع پیاده‌سازی شده؛ benchmark واقعی و embedding/hybrid هنوز انجام نشده است. Workflow روزانه علاوه بر artifact و Telegram، در صورت تنظیم secretها رکوردهای تازه/تغییرکرده را به API مرکزی TAPRepo همگام می‌کند. X متن پست را دارد؛ Medium متن/description را فقط وقتی API آن را برمی‌گرداند ذخیره می‌کند و در غیر این صورت به عنوان fallback از title استفاده می‌شود. یک bridge اختیاری Python از نتایج FTS به analyzer موجود اضافه شده و به workflow خودکار وصل نیست. دستورها و قرارداد ورودی در `docs/RAG_USAGE.md` هستند.
 
 ## هدف
 
@@ -8,7 +8,7 @@
 
 ## مدل فعلی چه چیزی ندارد
 
-`database.py` فقط `tweets(id,text)` و `posts(link,title)` دارد. خروجی RAG از این داده‌ها متن کامل X و برای Medium فقط عنوان و URL دارد؛ برای retrieval عمیق از Medium هنوز extraction متن و schema کامل لازم است.
+`database.py` رکوردهای `tweets(id,text)` و `posts(link,title,content)` را نگه می‌دارد. Medium content از فیلدهای برگشتی API استخراج می‌شود؛ چون همیشه در پاسخ نیست، retrieval ممکن است فقط metadata عنوان را داشته باشد.
 
 ## زنجیره‌ی ingest
 

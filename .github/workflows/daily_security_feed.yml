@@ -43,6 +43,15 @@ jobs:
           restore-keys: |
             vih-state-${{ runner.os }}-
 
+      - name: Restore TAPRepo RAG sync state
+        id: rag-sync-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .vih-rag-sync-state.json
+          key: vih-rag-state-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vih-rag-state-${{ runner.os }}-
+
       - name: Restore SQLite database fallback
         id: cache-db
         if: steps.db_mode.outputs.mode == 'sqlite-cache'
@@ -60,7 +69,7 @@ jobs:
           python-version: '3.10'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt --index-url https://mirror.abrha.net/repository/pypi/simple
 
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
@@ -143,6 +152,28 @@ jobs:
           python -m vih_rag.export_feed export
           --snapshot-before "$RUNNER_TEMP/vih-feed-before.json"
           --output dist/vih-rag-feed.json
+
+      - name: Sync VIH corpus to TAPRepo
+        id: rag_sync
+        if: steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success' && steps.rag_export.outcome == 'success'
+        env:
+          DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
+          TAPREPO_BASE_URL: ${{ secrets.TAPREPO_BASE_URL }}
+          TAPREPO_VIH_INGEST_TOKEN: ${{ secrets.TAPREPO_VIH_INGEST_TOKEN }}
+        run: |
+          if [ -z "${TAPREPO_BASE_URL:-}" ] && [ -z "${TAPREPO_VIH_INGEST_TOKEN:-}" ]; then
+            echo "::notice::TAPRepo sync is not configured; the JSON artifact remains available."
+            echo "sync_state_ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python -m vih_rag.export_feed sync --state .vih-rag-sync-state.json
+
+      - name: Save TAPRepo RAG sync state
+        if: always() && steps.rag_sync.outcome == 'success' && steps.rag_sync.outputs.sync_state_ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .vih-rag-sync-state.json
+          key: ${{ steps.rag-sync-cache.outputs.cache-primary-key }}
 
       - name: Upload RAG JSON artifact
         if: always() && steps.rag_export.outcome == 'success'
