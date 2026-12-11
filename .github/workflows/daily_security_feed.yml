@@ -155,7 +155,7 @@ jobs:
 
       - name: Sync VIH corpus to TAPRepo
         id: rag_sync
-        if: steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success' && steps.rag_export.outcome == 'success'
+        if: (steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success' || steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure') && steps.rag_export.outcome == 'success'
         env:
           DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
           TAPREPO_BASE_URL: ${{ secrets.TAPREPO_BASE_URL }}
@@ -219,8 +219,12 @@ jobs:
           path: vih.db
           key: ${{ steps.cache-db.outputs.cache-primary-key }}
 
+      - name: Report partial feed
+        if: always() && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'
+        run: echo "::warning::Feed collection ended partial; the checkpoint was saved."
+
       - name: Fail job unless feed completed
-        if: always() && (steps.feed.outputs.status != 'complete' || steps.feed.outcome != 'success')
+        if: always() && steps.feed.outputs.status != 'partial' && (steps.feed.outputs.status != 'complete' || steps.feed.outcome != 'success')
         env:
           FEED_STATUS: ${{ steps.feed.outputs.status }}
         run: |

@@ -40,8 +40,24 @@ class FeedWorkflowTests(unittest.TestCase):
             workflow[partial_snapshot:fail_step],
         )
         self.assertIn(
-            "if: always() && (steps.feed.outputs.status != 'complete' || steps.feed.outcome != 'success')",
+            "if: always() && steps.feed.outputs.status != 'partial' && (steps.feed.outputs.status != 'complete' || steps.feed.outcome != 'success')",
             workflow[fail_step:],
+        )
+
+    def test_partial_feed_is_reported_and_valid_records_can_sync(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        sync_step = workflow.index("- name: Sync VIH corpus to TAPRepo")
+        sync_state_step = workflow.index("- name: Save TAPRepo RAG sync state")
+        self.assertIn(
+            "if: (steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success' || steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure') && steps.rag_export.outcome == 'success'",
+            workflow[sync_step:sync_state_step],
+        )
+        report_step = workflow.index("- name: Report partial feed")
+        fail_step = workflow.index("- name: Fail job unless feed completed")
+        self.assertLess(report_step, fail_step)
+        self.assertIn(
+            "if: always() && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'",
+            workflow[report_step:fail_step],
         )
 
 

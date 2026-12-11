@@ -26,8 +26,18 @@ MAX_SYNC_BUNDLE_ARTICLES = MAX_BATCH_ARTICLES
 MAX_SYNC_BUNDLE_BYTES = MAX_BATCH_INPUT_BYTES
 
 
-def _bounded_article_text(value: str) -> str:
-    text = value.strip()
+def _clean_untrusted_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "".join(
+        character
+        for character in value
+        if character.isprintable() or character in "\n\r\t\u200c\u200d"
+    )
+
+
+def _bounded_article_text(value: Any) -> str:
+    text = _clean_untrusted_text(value).strip()
     encoded = text.encode("utf-8")
     if len(encoded) <= MAX_SYNC_ARTICLE_BYTES:
         return text
@@ -108,7 +118,7 @@ def export(snapshot_path: str, output_path: str) -> int:
     articles: list[dict[str, str]] = []
 
     for tweet_id, text in tweets:
-        article_text = text.strip()
+        article_text = _bounded_article_text(text)
         if tweet_id in prior_tweet_ids or not article_text:
             continue
         title = next((line.strip() for line in article_text.splitlines() if line.strip()), "")
@@ -126,11 +136,12 @@ def export(snapshot_path: str, output_path: str) -> int:
     seen_post_urls = set()
     for raw_url, title, content in posts:
         url = canonicalize_medium_url(raw_url)
-        normalized_title = title.strip()
+        normalized_title = _clean_untrusted_text(title).strip()
         if not url or url in prior_post_urls or url in seen_post_urls or not normalized_title:
             continue
         seen_post_urls.add(url)
         stable_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:40]
+        article_text = _bounded_article_text(content) or normalized_title
         articles.append(
             {
                 "article_id": f"medium:{stable_id}",
@@ -138,14 +149,24 @@ def export(snapshot_path: str, output_path: str) -> int:
                 "source": "Medium",
                 "url": url,
                 "published_at": "",
-                "text": _bounded_article_text(content or normalized_title),
+                "text": article_text,
             }
         )
 
     articles.sort(key=lambda article: article["article_id"])
     if len(articles) > MAX_BATCH_ARTICLES:
         raise ValueError(f"New feed exceeds the {MAX_BATCH_ARTICLES}-article RAG bundle limit")
-    articles = [validate_article(article, max_article_bytes=MAX_SYNC_ARTICLE_BYTES) for article in articles]
+    validated_articles = []
+    for article in articles:
+        try:
+            validated_articles.append(
+                validate_article(article, max_article_bytes=MAX_SYNC_ARTICLE_BYTES)
+            )
+        except RAGError as exc:
+            raise ValueError(
+                f"Feed article {article['article_id']} is invalid: {exc}"
+            ) from exc
+    articles = validated_articles
     serialized = json.dumps(articles, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if len(serialized.encode("utf-8")) > MAX_BATCH_INPUT_BYTES:
         raise ValueError("New feed exceeds the 32 MiB RAG bundle limit")
@@ -183,8 +204,8 @@ def _all_articles() -> list[dict[str, str]]:
     seen_post_urls = set()
     for raw_url, title, content in posts:
         url = canonicalize_medium_url(raw_url)
-        normalized_title = title.strip()
-        article_text = _bounded_article_text(content or normalized_title)
+        normalized_title = _clean_untrusted_text(title).strip()
+        article_text = _bounded_article_text(content) or normalized_title
         if not url or url in seen_post_urls or not normalized_title or not article_text:
             continue
         seen_post_urls.add(url)
