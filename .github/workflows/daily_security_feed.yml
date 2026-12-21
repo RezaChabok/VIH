@@ -34,6 +34,14 @@ jobs:
             echo "::warning::VIH_DATABASE_URL is not configured; using the best-effort SQLite cache"
           fi
 
+      - name: Restore daily quota
+        id: quota
+        uses: actions/cache/restore@v4
+        with:
+          path: .vih-quota.json
+          key: vih-quota-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: vih-quota-
+
       - name: Restore feed cursor
         id: cache-state
         uses: actions/cache/restore@v4
@@ -135,6 +143,9 @@ jobs:
         id: feed
         continue-on-error: true
         env:
+          # First full UTC day after the initially exhausted subscriptions reset.
+          MEDIUM_RESUME_ON: ${{ vars.MEDIUM_RESUME_ON || '2026-12-21' }}
+          TWITTER_RESUME_ON: ${{ vars.TWITTER_RESUME_ON || '2026-12-30' }}
           FEED_STATE_PATH: .vih-feed-state.json
           DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
           TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
@@ -143,6 +154,13 @@ jobs:
           RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
           RAPIDAPI_KEY_MEDIUM: ${{ secrets.RAPIDAPI_KEY_MEDIUM }}
         run: python main.py
+
+      - name: Save daily quota even on feed failure
+        if: always() && steps.feed.outcome != 'skipped' && hashFiles('.vih-quota.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .vih-quota.json
+          key: ${{ steps.quota.outputs.cache-primary-key }}
 
       - name: Export new feed entries for RAG
         id: rag_export
@@ -155,7 +173,7 @@ jobs:
 
       - name: Sync VIH corpus to TAPRepo
         id: rag_sync
-        if: (steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success' || steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure') && steps.rag_export.outcome == 'success'
+        if: ((steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success' || steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure') && steps.rag_export.outcome == 'success'
         env:
           DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
           TAPREPO_BASE_URL: ${{ secrets.TAPREPO_BASE_URL }}
@@ -192,7 +210,7 @@ jobs:
         run: python -m vih_rag.export_feed send --input dist/vih-rag-feed.json
 
       - name: Save complete feed cursor
-        if: always() && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'
+        if: always() && (steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: .vih-feed-state.json
@@ -206,7 +224,7 @@ jobs:
           key: ${{ steps.cache-state.outputs.cache-primary-key }}
 
       - name: Save complete SQLite fallback snapshot
-        if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'
+        if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && (steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: vih.db
@@ -224,7 +242,7 @@ jobs:
         run: echo "::warning::Feed collection ended partial; the checkpoint was saved."
 
       - name: Fail job unless feed completed
-        if: always() && steps.feed.outputs.status != 'partial' && (steps.feed.outputs.status != 'complete' || steps.feed.outcome != 'success')
+        if: always() && steps.feed.outputs.status != 'partial' && (steps.feed.outputs.status != 'complete' && steps.feed.outputs.status != 'limited' || steps.feed.outcome != 'success')
         env:
           FEED_STATUS: ${{ steps.feed.outputs.status }}
         run: |

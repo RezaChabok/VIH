@@ -14,7 +14,7 @@ class FeedWorkflowTests(unittest.TestCase):
         partial_step = workflow.index("- name: Save partial feed cursor")
         self.assertLess(complete_step, partial_step)
         self.assertIn(
-            "if: always() && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'",
+            "if: always() && (steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success'",
             workflow[complete_step:partial_step],
         )
         self.assertIn(
@@ -25,14 +25,14 @@ class FeedWorkflowTests(unittest.TestCase):
 
     def test_sqlite_snapshots_are_limited_to_complete_or_explicitly_partial_runs(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("uses: actions/cache/save@v4"), 5)
+        self.assertEqual(workflow.count("uses: actions/cache/save@v4"), 6)
 
         complete_snapshot = workflow.index("- name: Save complete SQLite fallback snapshot")
         partial_snapshot = workflow.index("- name: Save partial SQLite fallback checkpoint")
         fail_step = workflow.index("- name: Fail job unless feed completed")
         self.assertLess(complete_snapshot, partial_snapshot)
         self.assertIn(
-            "if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success'",
+            "if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && (steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success'",
             workflow[complete_snapshot:partial_snapshot],
         )
         self.assertIn(
@@ -40,7 +40,7 @@ class FeedWorkflowTests(unittest.TestCase):
             workflow[partial_snapshot:fail_step],
         )
         self.assertIn(
-            "if: always() && steps.feed.outputs.status != 'partial' && (steps.feed.outputs.status != 'complete' || steps.feed.outcome != 'success')",
+            "if: always() && steps.feed.outputs.status != 'partial' && (steps.feed.outputs.status != 'complete' && steps.feed.outputs.status != 'limited' || steps.feed.outcome != 'success')",
             workflow[fail_step:],
         )
 
@@ -49,7 +49,7 @@ class FeedWorkflowTests(unittest.TestCase):
         sync_step = workflow.index("- name: Sync VIH corpus to TAPRepo")
         sync_state_step = workflow.index("- name: Save TAPRepo RAG sync state")
         self.assertIn(
-            "if: (steps.feed.outputs.status == 'complete' && steps.feed.outcome == 'success' || steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure') && steps.rag_export.outcome == 'success'",
+            "if: ((steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success' || steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure') && steps.rag_export.outcome == 'success'",
             workflow[sync_step:sync_state_step],
         )
         report_step = workflow.index("- name: Report partial feed")

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from bot.telegram_bot import SecurityBot
 from feed_control import FeedBudgetExceeded, FeedRunBudget
+from feed_quota import DailyQuota, ProviderBudget, SourceLimited
 from scrapers.medium_scraper import MediumScraper
 from scrapers.twitter_scraper import TwitterScraper
 
@@ -34,6 +35,7 @@ def run_feed(
     start_index=0,
     sleep_fn=None,
     budget: FeedRunBudget | None = None,
+    quota: DailyQuota | None = None,
 ):
     """Run the feed within its request/time budget and classify its outcome."""
     sleep_fn = time.sleep if sleep_fn is None else sleep_fn
@@ -45,14 +47,14 @@ def run_feed(
     start_index = start_index % len(keywords)
     order = list(range(start_index, len(keywords))) + list(range(start_index))
     failures = []
-    completed_indices = set()
+    completed = {"Twitter": set(), "Medium": set()}
     successful_operations = 0
     stop_reason = None
     stopped_index = None
 
+    limited = {}
+    cursors = quota.state["cursors"] if quota else {}
     for position, index in enumerate(order):
-        keyword = keywords[index]
-        keyword_ok = True
         try:
             budget.check_time()
         except FeedBudgetExceeded as exc:
@@ -65,41 +67,50 @@ def run_feed(
             ("Twitter", twitter.process),
             ("Medium", medium.fetch_and_process),
         ):
+            if source_name in limited:
+                continue
+            source_index = cursors.get(source_name, start_index) % len(keywords)
+            keyword = keywords[source_index]
+            before = budget.requests_used
             try:
                 outcome = source_method(keyword, bot)
+            except SourceLimited as exc:
+                limited[source_name] = exc.reason
+                # A Medium search may spend the last slot on article details.
+                # Repeating that search forever would starve later keywords.
+                if exc.reason == "daily_limit" and budget.requests_used > before:
+                    cursors[source_name] = (source_index + 1) % len(keywords)
+                continue
             except FeedBudgetExceeded as exc:
-                keyword_ok = False
                 stop_reason = exc.reason
                 stopped_index = index
                 failures.append(f"budget:{exc.reason}")
                 break
             except Exception as exc:  # noqa: BLE001 - any scraper exception must affect run status
                 outcome = False
-                keyword_ok = False
                 failure = f"{source_name}:{type(exc).__name__}"
                 if failure not in failures:
                     failures.append(failure)
             else:
                 if outcome is False:
-                    keyword_ok = False
                     failure = f"{source_name}:reported_failure"
                     if failure not in failures:
                         failures.append(failure)
                 else:
                     successful_operations += 1
+                    completed[source_name].add(source_index)
+
+            cursors[source_name] = (source_index + 1) % len(keywords)
 
             try:
                 budget.check_time()
             except FeedBudgetExceeded as exc:
-                keyword_ok = False
                 stop_reason = exc.reason
                 stopped_index = index
                 failures.append(f"budget:{exc.reason}")
                 break
 
-        if keyword_ok:
-            completed_indices.add(index)
-        if stop_reason:
+        if stop_reason or len(limited) == 2:
             break
 
         if position < len(order) - 1:
@@ -112,6 +123,7 @@ def run_feed(
                 failures.append(f"budget:{exc.reason}")
                 break
 
+    completed_indices = completed["Twitter"] & completed["Medium"]
     all_complete = len(completed_indices) == len(keywords) and not failures
     status = "complete" if all_complete else "partial" if successful_operations else "failed"
     if all_complete:
@@ -123,6 +135,13 @@ def run_feed(
             (index for index in order if index not in completed_indices), start_index
         )
     reason = None if all_complete else stop_reason or ("source_failures" if failures else "incomplete")
+    if quota:
+        quota.save()
+    if limited:
+        print("::notice::Feed limits " + json.dumps(limited, sort_keys=True))
+        if not failures:
+            status = "limited"
+            reason = "provider_limit"
     return FeedRunSummary(
         status=status,
         requests_used=budget.requests_used,
@@ -164,8 +183,10 @@ def _write_github_output(summary: FeedRunSummary) -> None:
 def main():
     bot = SecurityBot()
     budget = FeedRunBudget()
-    twitter = TwitterScraper(request_budget=budget)
-    medium = MediumScraper(request_budget=budget)
+    state_path = Path(os.environ.get("FEED_STATE_PATH", ".vih-feed-state.json"))
+    quota = DailyQuota.current(state_path.with_name(".vih-quota.json"))
+    twitter = TwitterScraper(request_budget=ProviderBudget(budget, quota, "Twitter", 1000))
+    medium = MediumScraper(request_budget=ProviderBudget(budget, quota, "Medium", 150))
 
     keywords = [
     'web penetration testing',
@@ -243,7 +264,6 @@ def main():
     'Insecure Direct Object Refence'
 ]
 
-    state_path = Path(os.environ.get("FEED_STATE_PATH", ".vih-feed-state.json"))
     summary = run_feed(
         bot,
         twitter,
@@ -251,11 +271,14 @@ def main():
         keywords,
         start_index=_read_feed_state(state_path),
         budget=budget,
+        quota=quota,
     )
     _write_feed_state(state_path, summary)
     _write_github_output(summary)
     print(json.dumps(summary.as_dict(), ensure_ascii=False, sort_keys=True))
 
+    if summary.status == "limited":
+        return 0
     if summary.status == "complete":
         completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")  # noqa: UP017 - Python 3.10 support
         bot.send_message(f"Daily security feed completed at {completed_at}")

@@ -151,6 +151,8 @@ activemq-data/
 
 # Local feed run-state; contains a keyword cursor, not credentials
 .vih-feed-state.json
+.vih-quota.json
+.vih-quota.tmp
 .vih-rag-sync-state.json
 
 # Environments

@@ -4,10 +4,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from config import RAPIDAPI_KEY
 from database import Tweet, get_session
 from feed_control import FeedBudgetExceeded, FeedRunBudget
+from feed_quota import ProviderBudget
 
 
 class TwitterScraper:
-    def __init__(self, request_budget: FeedRunBudget | None = None):
+    def __init__(self, request_budget: FeedRunBudget | ProviderBudget | None = None):
         self.api_url = "https://twitter-api45.p.rapidapi.com/search.php"
         self.request_budget = request_budget
         self.headers = {
@@ -25,6 +26,8 @@ class TwitterScraper:
                 timeout=timeout,
                 allow_redirects=False,
             )
+            if isinstance(self.request_budget, ProviderBudget):
+                self.request_budget.observe(response)
             response.raise_for_status()
             if 300 <= response.status_code < 400:
                 print(f"Twitter API redirect rejected for '{keyword}'")

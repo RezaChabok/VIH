@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 import json
 import os
 import tempfile
@@ -6,6 +7,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+from feed_quota import DailyQuota, ProviderBudget, SourceLimited
 
 os.environ.update(
     {
@@ -21,6 +24,84 @@ os.environ.update(
 import main
 from scrapers.medium_scraper import MediumScraper
 from scrapers.twitter_scraper import TwitterScraper
+
+
+class QuotaTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "quota.json"
+        self.today = date(2027, 1, 27)
+        self.shared = main.FeedRunBudget()
+        self.quota = DailyQuota(self.path, self.today)
+
+    def test_any_full_month_stays_within_plan(self):
+        for name, cap in [("Medium", 150), ("Twitter", 1000)]:
+            limits = []
+            for offset in range(62):
+                quota = DailyQuota(self.path, self.today + timedelta(days=offset))
+                limits.append(ProviderBudget(self.shared, quota, name, cap).limit)
+            for start in range(32):
+                self.assertEqual(sum(limits[start:start + 31]), cap)
+
+    def test_repeat_run_and_utc_rollover(self):
+        source = ProviderBudget(self.shared, self.quota, "Medium", 150)
+        for _ in range(source.limit):
+            source.reserve_request()
+        restored = DailyQuota(self.path, self.today)
+        with self.assertRaises(SourceLimited):
+            ProviderBudget(self.shared, restored, "Medium", 150).reserve_request()
+        tomorrow = DailyQuota(self.path, self.today + timedelta(days=1))
+        ProviderBudget(self.shared, tomorrow, "Medium", 150).reserve_request()
+
+    def test_provider_429_isolated_and_persisted(self):
+        twitter = TwitterScraper(ProviderBudget(self.shared, self.quota, "Twitter", 1000))
+        medium = MagicMock()
+        medium.fetch_and_process.return_value = True
+        with patch("scrapers.twitter_scraper.requests.get", return_value=MagicMock(status_code=429)) as get:
+            summary = main.run_feed(MagicMock(), twitter, medium, ["one", "two"],
+                                    sleep_fn=lambda _: None, budget=self.shared, quota=self.quota)
+        self.assertEqual(summary.status, "limited")
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(medium.fetch_and_process.call_count, 2)
+        restored = DailyQuota(self.path, self.today)
+        with self.assertRaises(SourceLimited):
+            ProviderBudget(self.shared, restored, "Twitter", 1000).reserve_request()
+
+    def test_medium_details_count_and_next_day_rotates(self):
+        budget = ProviderBudget(self.shared, self.quota, "Medium", 150)
+        medium = MediumScraper(budget)
+        twitter = MagicMock()
+        search = MagicMock(status_code=200)
+        search.json.return_value = {"articles": ["1", "2", "3", "4", "5"]}
+        detail = MagicMock(status_code=200)
+        detail.json.return_value = {"title": "Example", "url": "https://example.org/item"}
+        with (
+            patch("scrapers.medium_scraper.requests.get", side_effect=[search] + [detail] * 5) as get,
+            patch("scrapers.medium_scraper.get_session", return_value=MagicMock()),
+            patch.object(medium, "_stored_link_by_canonical", {}),
+            patch.object(budget, "sleep"),
+        ):
+            summary = main.run_feed(MagicMock(), twitter, medium, ["one", "two"],
+                                    sleep_fn=lambda _: None, budget=self.shared, quota=self.quota)
+        self.assertEqual(summary.status, "limited")
+        self.assertEqual(get.call_count, budget.limit)
+        self.assertEqual(twitter.process.call_count, 2)
+        tomorrow = DailyQuota(self.path, self.today + timedelta(days=1))
+        self.assertEqual(tomorrow.state["cursors"]["Medium"], 1)
+
+    def test_both_exhausted_no_requests_or_false_completion(self):
+        with (
+            patch.dict(os.environ, FEED_STATE_PATH=str(self.path),
+                       TWITTER_RESUME_ON="2099-01-01", MEDIUM_RESUME_ON="2099-01-01"),
+            patch("requests.get") as get,
+            patch.object(main, "SecurityBot") as bot,
+            patch.object(main, "_write_feed_state") as write,
+        ):
+            self.assertEqual(main.main(), 0)
+        self.assertEqual(write.call_args.args[1].status, "limited")
+        get.assert_not_called()
+        bot.return_value.send_message.assert_not_called()
 
 
 class FeedRunTests(unittest.TestCase):
@@ -80,14 +161,16 @@ class FeedRunTests(unittest.TestCase):
             patch.object(main, "run_feed", return_value=summary) as run_feed,
             patch.object(main, "_read_feed_state", return_value=0),
             patch.object(main, "_write_feed_state"),
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, FEED_STATE_PATH=str(Path(directory) / "feed.json")),
             patch.object(main, "_write_github_output"),
             redirect_stdout(StringIO()),
         ):
             result = main.main()
 
         make_budget.assert_called_once_with()
-        make_twitter.assert_called_once_with(request_budget=budget)
-        make_medium.assert_called_once_with(request_budget=budget)
+        for make_scraper in (make_twitter, make_medium):
+            self.assertIs(make_scraper.call_args.kwargs["request_budget"].shared, budget)
         self.assertIs(run_feed.call_args.kwargs["budget"], budget)
         self.assertEqual(result, 2)
         bot.send_message.assert_not_called()
@@ -330,6 +413,8 @@ class FeedRunTests(unittest.TestCase):
             patch.object(main, "MediumScraper", return_value=medium),
             patch.object(main, "_read_feed_state", return_value=0),
             patch.object(main, "_write_feed_state"),
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, FEED_STATE_PATH=str(Path(directory) / "feed.json")),
             patch.object(main, "_write_github_output"),
             patch.object(main.time, "sleep"),
             redirect_stdout(output),

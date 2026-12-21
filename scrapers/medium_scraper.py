@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from config import RAPIDAPI_KEY_MEDIUM
 from database import Post, get_session
 from feed_control import FeedBudgetExceeded, FeedRunBudget
+from feed_quota import ProviderBudget
 from url_identity import canonicalize_medium_url
 
 
@@ -33,7 +34,7 @@ def _article_content(post):
 
 
 class MediumScraper:
-    def __init__(self, request_budget: FeedRunBudget | None = None):
+    def __init__(self, request_budget: FeedRunBudget | ProviderBudget | None = None):
         self.base_url = "https://medium2.p.rapidapi.com"
         self.request_budget = request_budget
         self._stored_link_by_canonical: dict[str, str] | None = None
@@ -139,6 +140,8 @@ class MediumScraper:
                 timeout=timeout,
                 allow_redirects=False,
             )
+            if isinstance(self.request_budget, ProviderBudget):
+                self.request_budget.observe(resp)
             resp.raise_for_status()
             if 300 <= resp.status_code < 400:
                 print(f"Search redirect rejected for '{query}'", file=sys.stderr)
@@ -166,6 +169,8 @@ class MediumScraper:
                 timeout=timeout,
                 allow_redirects=False,
             )
+            if isinstance(self.request_budget, ProviderBudget):
+                self.request_budget.observe(resp)
             resp.raise_for_status()
             if 300 <= resp.status_code < 400:
                 print(f"Article info redirect rejected for {article_id}", file=sys.stderr)

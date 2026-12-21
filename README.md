@@ -141,6 +141,23 @@ entries to the `vih-rag-feed` artifact and configured Telegram chat. If
 secrets, it also syncs new/changed articles to the central TAPRepo RAG API. It
 does not invoke the optional SIWC `analyze` command.
 
+### Daily RapidAPI allowances
+
+The daily job distributes 1,000 Twitter API and 150 Medium calls over 31 UTC
+dates. Each day allows 32–33 Twitter calls and 4–5 Medium calls, including
+article details. Unused slots expire. A 429 or a zero remaining request header
+stops that provider for the UTC day. The other provider can continue. A
+quota-only stop returns `limited` with exit code 0 and permits export and sync.
+
+GitHub Actions caches `.vih-quota.json` separately from feed data, including on
+feed failures. A cache eviction, cancellation before save, or a separate local
+run can lose shared accounting. Other clients consume the same subscription
+outside this counter. Keep the workflow serialized. The optional repository
+variables `MEDIUM_RESUME_ON` and `TWITTER_RESUME_ON` set the first allowed
+UTC date (YYYY-MM-DD). The workflow defaults reflect the December 2026
+exhaustion and are one-time holds. Set them to the verified renewal dates
+if they differ. Local runs use the corresponding environment variables.
+
 **If you enable this workflow**, configure these secrets in your GitHub repository
 (`Settings > Secrets and variables > Actions`):
 
