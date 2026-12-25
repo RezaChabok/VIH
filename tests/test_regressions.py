@@ -137,7 +137,13 @@ class RegressionTests(unittest.TestCase):
         self.assertIn("uses: actions/cache/restore@v4", workflow)
         self.assertIn("uses: actions/cache/save@v4", workflow)
         self.assertIn("${{ github.run_id }}", workflow)
-        self.assertIn("vih-database", workflow)
+        restore = workflow.split("id: cache-db", 1)[1].split("- name: Set up Python", 1)[0]
+        versioned, legacy = restore.split("id: legacy-db")
+        self.assertIn("restore-keys: vih-db-${{ runner.os }}-", versioned)
+        self.assertNotIn("vih-database", versioned)
+        self.assertIn("!steps.cache-db.outputs.cache-matched-key", legacy)
+        self.assertIn("key: vih-database", legacy)
+        self.assertIn("PRAGMA quick_check", legacy)
         self.assertIn("Run regression tests", workflow)
         self.assertNotIn("uses: actions/cache@v4", workflow)
 

@@ -67,9 +67,35 @@ jobs:
         with:
           path: vih.db
           key: vih-db-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            vih-db-${{ runner.os }}-
-            vih-database
+          restore-keys: vih-db-${{ runner.os }}-
+
+      - name: Restore legacy SQLite only when no versioned snapshot exists
+        id: legacy-db
+        if: steps.db_mode.outputs.mode == 'sqlite-cache' && !steps.cache-db.outputs.cache-matched-key
+        uses: actions/cache/restore@v4
+        with:
+          path: vih.db
+          key: vih-database
+
+      - name: Validate restored SQLite before collecting data
+        if: steps.db_mode.outputs.mode == 'sqlite-cache'
+        env:
+          SNAPSHOT: ${{ steps.cache-db.outputs.cache-matched-key || steps.legacy-db.outputs.cache-matched-key }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import sqlite3
+
+          if not os.environ["SNAPSHOT"]:
+              print("::warning::No SQLite snapshot available. Starting a new database.")
+          else:
+              with sqlite3.connect("file:vih.db?mode=ro", uri=True) as db:
+                  if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                      raise SystemExit("Corrupt SQLite snapshot")
+                  for table in ("tweets", "posts"):
+                      count = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                      print(f"Restored {table}: {count}")
+          PYTHON
 
       - name: Set up Python
         uses: actions/setup-python@v5
