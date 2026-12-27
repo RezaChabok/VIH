@@ -287,4 +287,7 @@ def main():
     return 2 if summary.status == "partial" else 1
 
 if __name__ == "__main__":
+    from database import migrate_database
+
+    migrate_database()
     raise SystemExit(main())

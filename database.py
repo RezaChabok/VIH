@@ -39,12 +39,20 @@ class Post(Base):
     content = Column(Text, nullable=True)
 
 engine = create_database_engine()
-Base.metadata.create_all(engine)
-with engine.begin() as connection:
-    post_columns = {column['name'] for column in inspect(connection).get_columns('posts')}
-    if 'content' not in post_columns:
-        connection.execute(sql_text('ALTER TABLE posts ADD COLUMN content TEXT'))
+def migrate_database():
+    """Initialize a fresh database and upgrade existing feed tables."""
+    with engine.begin() as connection:
+        Base.metadata.create_all(connection)
+        post_columns = {column["name"] for column in inspect(connection).get_columns("posts")}
+        if "content" not in post_columns:
+            connection.execute(sql_text("ALTER TABLE posts ADD COLUMN content TEXT"))
+
+
 Session = sessionmaker(bind=engine)
 
 def get_session():
     return Session()
+
+
+if __name__ == "__main__":
+    migrate_database()

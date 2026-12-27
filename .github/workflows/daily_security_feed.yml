@@ -160,6 +160,11 @@ jobs:
           print("Persistent database connection is ready.")
           PY
 
+      - name: Apply feed database migration
+        env:
+          DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
+        run: python -m database
+
       - name: Snapshot RAG source IDs
         env:
           DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
