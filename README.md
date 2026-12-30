@@ -211,3 +211,19 @@ Two tables keep the hub's memory:
 
 Built with ❤️ by [Reza Chabok](https://github.com/RezaChabok) – because
 staying ahead of attackers requires your own intelligence hub.
+
+### Durable delivery mode
+
+Once the TAPRepo receiver supports ordered events and `VIH_DATABASE_URL`
+points to persistent PostgreSQL, set the repository variable
+`VIH_DELIVERY_OUTBOX=1`. The workflow migrates the database first and records
+each collected item and its delivery rows in one transaction. The regular
+SQLite cache path retains the existing delivery behavior.
+
+The serialized job drains TAPRepo and Telegram independently. Each confirmed
+delivery is committed immediately. Temporary failures remain pending with an
+increasing retry delay. Permanently rejected TAPRepo records stay in
+`feed_delivery` with a rejection timestamp for inspection. TAPRepo retries
+reuse the same sequence. Telegram can repeat a notification if it received
+the message before a connection interruption. Keep the same persistent
+database and sequence history when restoring the queue.

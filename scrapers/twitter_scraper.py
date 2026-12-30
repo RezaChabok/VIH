@@ -3,6 +3,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config import RAPIDAPI_KEY
 from database import Tweet, get_session
+from delivery import enabled, enqueue
+from vih_rag.export_feed import tweet_article
 from feed_control import FeedBudgetExceeded, FeedRunBudget
 from feed_quota import ProviderBudget
 
@@ -71,7 +73,14 @@ class TwitterScraper:
                 link = f"https://x.com/user/status/{tweet_id}"
                 if self.request_budget:
                     self.request_budget.check_time()
-                if not bot.send_message(f"New Tweet:\n{text}\n{link}"):
+                message = f"New Tweet:\n{text}\n{link}"
+                if enabled():
+                    article = tweet_article(tweet_id, text)
+                    if article is None:
+                        success = False
+                        continue
+                    enqueue(session, article, message, 1)
+                elif not bot.send_message(message):
                     print(f"Telegram delivery failed for tweet {tweet_id}; will retry later")
                     success = False
                     continue

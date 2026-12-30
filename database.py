@@ -1,8 +1,9 @@
-from sqlalchemy import BigInteger, Column, String, Text, create_engine, inspect
+from sqlalchemy import BigInteger, Column, DateTime, Integer, JSON, String, Text, create_engine, inspect
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker, declarative_base
 from sqlalchemy import text as sql_text
 import os
+from datetime import datetime
 
 
 def create_database_engine():
@@ -37,6 +38,19 @@ class Post(Base):
     link = Column(String, primary_key=True)
     title = Column(String)
     content = Column(Text, nullable=True)
+
+class Delivery(Base):
+    __tablename__ = "feed_delivery"
+    id = Column(Integer, primary_key=True)
+    destination = Column(String(16), nullable=False, index=True)
+    payload = Column(JSON, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    delivered_at = Column(DateTime)
+    retry_at = Column(DateTime)
+    rejected_at = Column(DateTime)
+    attempts = Column(Integer, nullable=False, default=0)
+    last_error = Column(String(128))
+
 
 engine = create_database_engine()
 def migrate_database():

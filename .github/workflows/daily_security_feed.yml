@@ -178,6 +178,7 @@ jobs:
           MEDIUM_RESUME_ON: ${{ vars.MEDIUM_RESUME_ON || '2026-12-21' }}
           TWITTER_RESUME_ON: ${{ vars.TWITTER_RESUME_ON || '2026-12-30' }}
           FEED_STATE_PATH: .vih-feed-state.json
+          VIH_DELIVERY_OUTBOX: ${{ steps.db_mode.outputs.mode == 'persistent' && vars.VIH_DELIVERY_OUTBOX == '1' && '1' || '0' }}
           DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
           TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
           TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
@@ -202,6 +203,17 @@ jobs:
           --snapshot-before "$RUNNER_TEMP/vih-feed-before.json"
           --output dist/vih-rag-feed.json
 
+      - name: Drain durable delivery queue
+        if: always() && steps.feed.outcome != 'skipped' && steps.db_mode.outputs.mode == 'persistent' && vars.VIH_DELIVERY_OUTBOX == '1'
+        env:
+          DATABASE_URL: ${{ secrets.VIH_DATABASE_URL }}
+          TAPREPO_BASE_URL: ${{ secrets.TAPREPO_BASE_URL }}
+          TAPREPO_VIH_INGEST_TOKEN: ${{ secrets.TAPREPO_VIH_INGEST_TOKEN }}
+          TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
+          TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m delivery
+
       - name: Sync VIH corpus to TAPRepo
         id: rag_sync
         if: ((steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success' || steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure') && steps.rag_export.outcome == 'success'
@@ -210,6 +222,9 @@ jobs:
           TAPREPO_BASE_URL: ${{ secrets.TAPREPO_BASE_URL }}
           TAPREPO_VIH_INGEST_TOKEN: ${{ secrets.TAPREPO_VIH_INGEST_TOKEN }}
         run: |
+          if [ "${{ steps.db_mode.outputs.mode == 'persistent' && vars.VIH_DELIVERY_OUTBOX == '1' }}" = true ]; then
+            exit 0
+          fi
           if [ -z "${TAPREPO_BASE_URL:-}" ] && [ -z "${TAPREPO_VIH_INGEST_TOKEN:-}" ]; then
             echo "::notice::TAPRepo sync is not configured; the JSON artifact remains available."
             echo "sync_state_ready=false" >> "$GITHUB_OUTPUT"

@@ -7,6 +7,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config import RAPIDAPI_KEY_MEDIUM
 from database import Post, get_session
+from delivery import enabled, enqueue
+from vih_rag.export_feed import medium_article
 from feed_control import FeedBudgetExceeded, FeedRunBudget
 from feed_quota import ProviderBudget
 from url_identity import canonicalize_medium_url
@@ -89,7 +91,11 @@ class MediumScraper:
                     if stored_post is None:
                         if self.request_budget:
                             self.request_budget.check_time()
-                        if not bot.send_message(f"{title}\n{link}", bot_number=2):
+                        message = f"{title}\n{link}"
+                        queued = enabled()
+                        if queued:
+                            enqueue(session, medium_article(link, title, content), message, 2)
+                        if not queued and not bot.send_message(message, bot_number=2):
                             print(f"Telegram delivery failed for '{title}'; will retry later", file=sys.stderr)
                             success = False
                         else:
@@ -105,6 +111,8 @@ class MediumScraper:
                             stored_post.content = content
                             changed = True
                         if changed:
+                            if enabled():
+                                enqueue(session, medium_article(link, title, stored_post.content), None, 2)
                             session.commit()
                 except SQLAlchemyError as exc:
                     print(f"DB error for '{title}': {type(exc).__name__}", file=sys.stderr)

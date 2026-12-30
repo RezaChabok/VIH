@@ -13,6 +13,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
+from rag_core.contracts import Article
+
 from database import Post, Tweet, get_session
 from url_identity import canonicalize_medium_url
 from vih_rag.cli import MAX_BATCH_ARTICLES, MAX_BATCH_INPUT_BYTES
@@ -183,49 +185,37 @@ def export(snapshot_path: str, output_path: str) -> int:
     return 0
 
 
+def tweet_article(tweet_id, text):
+    text = _bounded_article_text(text)
+    if not text:
+        return None
+    title = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return dict(article_id=f"x:{tweet_id}", title=(title or f"X post {tweet_id}")[:500],
+                source="X/Twitter", url=f"https://x.com/i/status/{tweet_id}", published_at="", text=text)
+
+
+def medium_article(url, title, content):
+    url = canonicalize_medium_url(url)
+    title = _clean_untrusted_text(title).strip()
+    if not url or not title:
+        return None
+    stable_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:40]
+    return dict(article_id=f"medium:{stable_id}", title=title[:500], source="Medium",
+                url=url, published_at="", text=_bounded_article_text(content) or title)
+
+
 def _all_articles() -> list[dict[str, str]]:
     tweets, posts = _read_feed_rows()
-    articles: list[dict[str, str]] = []
-    for tweet_id, text in tweets:
-        article_text = _bounded_article_text(text)
-        if not article_text:
-            continue
-        title = next((line.strip() for line in article_text.splitlines() if line.strip()), "")
-        articles.append(
-            {
-                "article_id": f"x:{tweet_id}",
-                "title": (title or f"X post {tweet_id}")[:500],
-                "source": "X/Twitter",
-                "url": f"https://x.com/i/status/{tweet_id}",
-                "published_at": "",
-                "text": article_text,
-            }
-        )
-    seen_post_urls = set()
-    for raw_url, title, content in posts:
-        url = canonicalize_medium_url(raw_url)
-        normalized_title = _clean_untrusted_text(title).strip()
-        article_text = _bounded_article_text(content) or normalized_title
-        if not url or url in seen_post_urls or not normalized_title or not article_text:
-            continue
-        seen_post_urls.add(url)
-        stable_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:40]
-        articles.append(
-            {
-                "article_id": f"medium:{stable_id}",
-                "title": normalized_title[:500],
-                "source": "Medium",
-                "url": url,
-                "published_at": "",
-                "text": article_text,
-            }
-        )
-    articles.sort(key=lambda article: article["article_id"])
+    articles = {}
+    for values, convert in ((tweets, tweet_article), (posts, medium_article)):
+        for fields in values:
+            article = convert(*fields)
+            if article:
+                articles.setdefault(article["article_id"], article)
     return [
-        validate_article(article, max_article_bytes=MAX_SYNC_ARTICLE_BYTES)
-        for article in articles
+        validate_article(articles[key], max_article_bytes=MAX_SYNC_ARTICLE_BYTES)
+        for key in sorted(articles)
     ]
-
 
 def _load_sync_state(path: Path) -> dict[str, str]:
     try:
@@ -322,8 +312,7 @@ def sync(state_path: str) -> int:
     articles = _all_articles()
     pending: list[tuple[dict[str, str], str]] = []
     for article in articles:
-        encoded = json.dumps(article, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        digest = hashlib.sha256(encoded).hexdigest()
+        digest = Article.from_record(article).version
         if prior.get(article["article_id"]) != digest:
             pending.append((article, digest))
 
