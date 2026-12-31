@@ -179,6 +179,7 @@ jobs:
           TWITTER_RESUME_ON: ${{ vars.TWITTER_RESUME_ON || '2026-12-30' }}
           FEED_STATE_PATH: .vih-feed-state.json
           VIH_DELIVERY_OUTBOX: ${{ steps.db_mode.outputs.mode == 'persistent' && vars.VIH_DELIVERY_OUTBOX == '1' && '1' || '0' }}
+          VIH_TELEGRAM_OUTBOX: '1'
           DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
           TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
           TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
@@ -213,6 +214,15 @@ jobs:
           TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python -m delivery
+
+      - name: Drain Telegram queue independently of feed collection
+        if: always() && (steps.db_mode.outputs.mode != 'persistent' || vars.VIH_DELIVERY_OUTBOX != '1') && (((steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success') || (steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'))
+        env:
+          DATABASE_URL: ${{ secrets.VIH_DATABASE_URL || 'sqlite:///vih.db' }}
+          TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
+          TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m delivery --telegram-only
 
       - name: Sync VIH corpus to TAPRepo
         id: rag_sync

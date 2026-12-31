@@ -1,5 +1,6 @@
-"""Transactional delivery queue for the persistent feed database."""
+"""Transactional delivery queue for the feed database."""
 
+import argparse
 import os
 from datetime import datetime, timedelta
 
@@ -16,9 +17,14 @@ def enabled():
     return os.getenv("VIH_DELIVERY_OUTBOX") == "1"
 
 
+def telegram_enabled():
+    return enabled() or os.getenv("VIH_TELEGRAM_OUTBOX") == "1"
+
+
 def enqueue(session, article, message, bot_number):
     """Use the same transaction that stores the collected record."""
-    session.add(Delivery(destination="taprepo", payload=article))
+    if article is not None:
+        session.add(Delivery(destination="taprepo", payload=article))
     if message is not None:
         session.add(Delivery(destination="telegram", payload={"message": message, "bot_number": bot_number}))
 
@@ -68,13 +74,16 @@ def drain(destination, deliver, *, limit=100):
         return sent
 
 
-def main():
+def main(argv=None):
     import requests
 
     from bot.telegram_bot import SecurityBot
     from rag_core.contracts import Article, ChangeEvent
     from vih_rag.export_feed import _sync_endpoint
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--telegram-only", action="store_true")
+    args = parser.parse_args(argv)
     bot = SecurityBot()
 
     def send_telegram(_sequence, payload):
@@ -97,8 +106,11 @@ def main():
         if response.status_code != 200 or response.json().get("results") != ["applied"]:
             raise ValueError("TAPRepo has not acknowledged delivery")
 
-    drain("taprepo", send_article)
-    drain("telegram", send_telegram)
+    if args.telegram_only:
+        drain("telegram", send_telegram, limit=30)
+    else:
+        drain("taprepo", send_article)
+        drain("telegram", send_telegram)
 
 
 if __name__ == "__main__":

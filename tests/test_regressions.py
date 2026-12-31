@@ -21,7 +21,7 @@ from sqlalchemy.pool import StaticPool
 import requests
 
 import database
-from database import Base, Post, Tweet
+from database import Base, Delivery, Post, Tweet
 from bot.telegram_bot import SecurityBot
 import scrapers.medium_scraper as medium_module
 import scrapers.twitter_scraper as twitter_module
@@ -109,6 +109,34 @@ class RegressionTests(unittest.TestCase):
                 session.query(Post)
                 .filter_by(link="https://medium.example/article-1")
                 .first()
+            )
+
+    def test_sqlite_feed_stores_records_and_queues_only_telegram(self):
+        twitter = twitter_module.TwitterScraper()
+        twitter.fetch = lambda _keyword: {"results": [{"id": "123456", "text": "news"}]}
+        medium = medium_module.MediumScraper()
+        medium._search_articles = lambda _keyword: ["article-1"]
+        medium._get_article_info = lambda _article_id: {
+            "title": "Security article", "url": "https://medium.example/article-1",
+        }
+        bot = MagicMock()
+        bot.send_message.side_effect = AssertionError("collection must not contact Telegram")
+        with patch.dict(os.environ, {"VIH_TELEGRAM_OUTBOX": "1", "VIH_DELIVERY_OUTBOX": "0"}), \
+                patch.object(twitter_module, "get_session", self.Session), \
+                patch.object(medium_module, "get_session", self.Session), \
+                patch.object(medium_module.time, "sleep"):
+            for _ in range(2):
+                self.assertTrue(twitter.process("fixture", bot))
+                self.assertTrue(medium.fetch_and_process("fixture", bot))
+
+        bot.send_message.assert_not_called()
+        with self.Session() as session:
+            self.assertEqual(session.query(Tweet).count(), 1)
+            self.assertEqual(session.query(Post).count(), 1)
+            deliveries = session.query(Delivery).order_by(Delivery.id).all()
+            self.assertEqual(
+                [(row.destination, row.payload["bot_number"]) for row in deliveries],
+                [("telegram", 1), ("telegram", 2)],
             )
 
     def test_database_builds_postgres_url_with_special_password_characters(self):

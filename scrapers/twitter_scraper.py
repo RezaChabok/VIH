@@ -3,7 +3,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config import RAPIDAPI_KEY
 from database import Tweet, get_session
-from delivery import enabled, enqueue
+from delivery import enabled, enqueue, telegram_enabled
 from vih_rag.export_feed import tweet_article
 from feed_control import FeedBudgetExceeded, FeedRunBudget
 from feed_quota import ProviderBudget
@@ -74,9 +74,10 @@ class TwitterScraper:
                 if self.request_budget:
                     self.request_budget.check_time()
                 message = f"New Tweet:\n{text}\n{link}"
-                if enabled():
-                    article = tweet_article(tweet_id, text)
-                    if article is None:
+                if telegram_enabled():
+                    queue_article = enabled()
+                    article = tweet_article(tweet_id, text) if queue_article else None
+                    if queue_article and article is None:
                         success = False
                         continue
                     enqueue(session, article, message, 1)

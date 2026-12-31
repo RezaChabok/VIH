@@ -30,7 +30,9 @@ class SecurityBot:
             result = response.json()
         except requests.exceptions.RequestException as error:
             # Request exceptions may include the URL, which contains the bot token.
-            print(f"Bot {bot_number}: request failed ({type(error).__name__})")
+            status = getattr(error.response, "status_code", None)
+            detail = f"HTTP {status}" if isinstance(status, int) else type(error).__name__
+            print(f"Bot {bot_number}: request failed ({detail})")
             return False
         except ValueError:
             print(f"Bot {bot_number}: Telegram returned invalid JSON")
