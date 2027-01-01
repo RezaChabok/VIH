@@ -49,6 +49,7 @@ class RegressionTests(unittest.TestCase):
         Base.metadata.drop_all(self.engine)
         Base.metadata.create_all(self.engine)
 
+    @patch("bot.telegram_bot.TELEGRAM_BOT1_TOKEN", "TEST_BOT1_TOKEN")
     def test_sender_returns_false_and_does_not_log_token_on_http_error(self):
         bot = SecurityBot()
         output = StringIO()
@@ -58,12 +59,14 @@ class RegressionTests(unittest.TestCase):
                 "400 Client Error for url: "
                 "https://api.telegram.org/botTEST_BOT1_TOKEN/sendMessage"
             ),
-        ), redirect_stdout(output):
+        ) as post, redirect_stdout(output):
             sent = bot.send_message("hello")
 
+        post.assert_called_once()
         self.assertIs(sent, False)
         self.assertNotIn("TEST_BOT1_TOKEN", output.getvalue())
 
+    @patch("bot.telegram_bot.TELEGRAM_BOT1_TOKEN", "TEST_BOT1_TOKEN")
     def test_sender_returns_true_only_for_telegram_ok_response(self):
         bot = SecurityBot()
         response = MagicMock()
