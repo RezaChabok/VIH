@@ -47,6 +47,9 @@ class Post(Base):
                   primary_key=True)
     title = Column(String().with_variant(mysql.LONGTEXT(), *_MYSQL_ENGINES))
     content = Column(Text().with_variant(mysql.LONGTEXT(), *_MYSQL_ENGINES), nullable=True)
+    source = Column(String(128), nullable=True)
+    published_at = Column(String(64), nullable=True)
+    content_sha256 = Column(String(64), nullable=True)
 
 class Delivery(Base):
     __tablename__ = "feed_delivery"
@@ -82,9 +85,15 @@ def initialize_feed_tables(connection):
         posts.create(connection, checkfirst=True)
     Base.metadata.create_all(connection)
     post_columns = {column["name"] for column in inspect(connection).get_columns("posts")}
-    if "content" not in post_columns:
-        content_type = "LONGTEXT" if is_mysql else "TEXT"
-        connection.execute(sql_text(f"ALTER TABLE posts ADD COLUMN content {content_type}"))
+    missing_columns = {
+        "content": "LONGTEXT" if is_mysql else "TEXT",
+        "source": "VARCHAR(128)",
+        "published_at": "VARCHAR(64)",
+        "content_sha256": "VARCHAR(64)",
+    }
+    for name, column_type in missing_columns.items():
+        if name not in post_columns:
+            connection.execute(sql_text(f"ALTER TABLE posts ADD COLUMN {name} {column_type}"))
 
 
 engine = create_database_engine()

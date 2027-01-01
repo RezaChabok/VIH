@@ -1,3 +1,4 @@
+import hashlib
 import sys
 import time
 
@@ -33,6 +34,21 @@ def _article_content(post):
             content = encoded[:budget].decode("utf-8", errors="ignore").rstrip() + marker
         return content
     return ""
+
+
+def _article_published_at(post):
+    """Keep provider publication metadata as an opaque, bounded value."""
+    for field in ("published_at", "publishedAt", "publication_date", "date"):
+        value = post.get(field)
+        if isinstance(value, (str, int, float)):
+            value = str(value).strip()
+            if value and len(value) <= 64:
+                return value
+    return None
+
+
+def _content_digest(content):
+    return hashlib.sha256(content.encode("utf-8")).hexdigest() if content else None
 
 
 class MediumScraper:
@@ -72,6 +88,8 @@ class MediumScraper:
                     success = False
                     continue
                 content = _article_content(post)
+                published_at = _article_published_at(post)
+                content_sha256 = _content_digest(content)
 
                 try:
                     if self._stored_link_by_canonical is None:
@@ -100,7 +118,14 @@ class MediumScraper:
                             print(f"Telegram delivery failed for '{title}'; will retry later", file=sys.stderr)
                             success = False
                         else:
-                            session.add(Post(link=link, title=title, content=content or None))
+                            session.add(Post(
+                                link=link,
+                                title=title,
+                                content=content or None,
+                                source="Medium",
+                                published_at=published_at,
+                                content_sha256=content_sha256,
+                            ))
                             session.commit()
                             self._stored_link_by_canonical[link] = link
                     else:
@@ -110,6 +135,15 @@ class MediumScraper:
                             changed = True
                         if content and stored_post.content != content:
                             stored_post.content = content
+                            changed = True
+                        if stored_post.source != "Medium":
+                            stored_post.source = "Medium"
+                            changed = True
+                        if published_at and stored_post.published_at != published_at:
+                            stored_post.published_at = published_at
+                            changed = True
+                        if content_sha256 and stored_post.content_sha256 != content_sha256:
+                            stored_post.content_sha256 = content_sha256
                             changed = True
                         if changed:
                             if enabled():

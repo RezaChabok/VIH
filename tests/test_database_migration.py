@@ -24,3 +24,5 @@ class DatabaseMigrationTests(unittest.TestCase):
                 subprocess.run([sys.executable, "-B", "-m", "database"], env=env, check=True)
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("SELECT title,content FROM posts").fetchone(), ("title", None))
+                columns = {row[1] for row in db.execute("PRAGMA table_info(posts)")}
+                self.assertTrue({"source", "published_at", "content_sha256"}.issubset(columns))
