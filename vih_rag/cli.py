@@ -50,6 +50,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="resource budget: auto-detect (default), compact, balanced, or performance",
     )
+    ask = subparsers.add_parser("ask", help="format retrieval-only evidence; never calls a model or network")
+    ask.add_argument("--db", required=True, help="existing local RAG SQLite file")
+    ask.add_argument("--query", required=True, help="search terms")
+    ask.add_argument("--limit", type=int, default=5)
+    ask.add_argument("--language", choices=("fa", "en"), default="fa")
+    ask.add_argument("--profile", choices=PROFILE_NAMES, default="auto")
     return parser
 
 
@@ -115,13 +121,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise RAGError("Local RAG database does not exist; ingest an article first")
 
         with LocalRAGStore(db_path, profile=profile) as store:
-            if args.command == "search":
+            if args.command in {"search", "ask"}:
                 results = store.search(args.query, limit=args.limit)
                 output = {
                     "mode": "local_fts5_retrieval",
                     "profile": profile.name,
                     "results": results,
                 }
+                if args.command == "ask":
+                    from vih_rag.assistant import answer_from_retrieval
+                    output = answer_from_retrieval(store, args.query, limit=args.limit, language=args.language)
             elif args.command == "rebuild":
                 count = store.rebuild_index()
                 output = {"status": "rebuilt", "indexed_chunks": count, "profile": profile.name}
