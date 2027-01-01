@@ -1,10 +1,10 @@
 import hashlib
+from html.parser import HTMLParser
 import os
 import sys
 import time
 
 import requests
-from bs4 import BeautifulSoup
 from sqlalchemy.exc import SQLAlchemyError
 
 from config import RAPIDAPI_KEY_MEDIUM
@@ -20,13 +20,29 @@ from safe_fetch import UnsafeFetchError, fetch_bounded_text
 MAX_STORED_ARTICLE_BYTES = 256 * 1024
 
 
+class _TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _strip_html(value):
+    parser = _TextExtractor()
+    parser.feed(value)
+    parser.close()
+    return " ".join("".join(parser.parts).split())
+
+
 def _article_content(post):
     """Extract bounded text only from fields returned by the configured API."""
     for field in ("content", "body", "text", "description", "summary"):
         value = post.get(field)
         if not isinstance(value, str) or not value.strip():
             continue
-        content = BeautifulSoup(value, "html.parser").get_text(" ", strip=True)
+        content = _strip_html(value)
         if not content:
             continue
         encoded = content.encode("utf-8")
