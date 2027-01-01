@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -43,6 +44,15 @@ class DeliveryTests(unittest.TestCase):
         with sessions() as session:
             self.assertEqual(session.get(Delivery, 1).payload["telegram_message_id"], 1234)
             self.assertEqual(session.get(Delivery, 2).last_error, "telegram_unconfirmed")
+        with patch("delivery.get_session", sessions):
+            with self.assertRaises(SystemExit):
+                drain("telegram", deliver, track_receipts=True, held_retry=(2, "wrong"))
+            digest = hashlib.sha256(b"unchecked").hexdigest()
+            self.assertEqual(drain("telegram", lambda *_: 1235, track_receipts=True,
+                                   held_retry=(2, digest)), 1)
+            with self.assertRaises(SystemExit):
+                drain("telegram", deliver, track_receipts=True, held_retry=(2, digest))
+        self.assertEqual(attempted, [1, 2, 3])
 
     def test_destinations_survive_restarts_independently(self):
         with tempfile.TemporaryDirectory() as directory:

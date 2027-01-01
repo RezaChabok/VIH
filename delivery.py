@@ -35,17 +35,32 @@ def enqueue(session, article, message, bot_number):
         session.add(Delivery(destination="telegram", payload={"message": message, "bot_number": bot_number}))
 
 
-def drain(destination, deliver, *, limit=100, track_receipts=False):
+def _source_hash(payload):
+    source_url = payload["message"].rpartition("\n")[2]
+    return hashlib.sha256(source_url.encode("utf-8")).hexdigest()
+
+
+def drain(destination, deliver, *, limit=100, track_receipts=False, held_retry=None):
     """Drain in order in the serialized workflow; keep failures for the next run."""
     with get_session() as session:
-        rows = session.scalars(select(Delivery).where(
+        selection = select(Delivery).where(
             Delivery.destination == destination, Delivery.delivered_at.is_(None),
             Delivery.rejected_at.is_(None),
-        ).order_by(Delivery.id).limit(limit)).all()
+        )
+        if held_retry:
+            held_id, source_hash = held_retry
+            selection = selection.where(Delivery.id == held_id)
+        rows = session.scalars(selection.order_by(Delivery.id).limit(limit)).all()
+        if held_retry and (
+            len(rows) != 1
+            or rows[0].last_error != "telegram_unconfirmed"
+            or _source_hash(rows[0].payload) != source_hash
+        ):
+            raise SystemExit("Held Telegram delivery does not match the approved source")
         sent = 0
         for row in rows:
             now = datetime.utcnow()
-            if track_receipts and row.last_error == "telegram_unconfirmed":
+            if track_receipts and row.last_error == "telegram_unconfirmed" and not held_retry:
                 print(f"Skipping Telegram delivery {row.id} until its receipt is reconciled")
                 continue
             if row.retry_at is not None and row.retry_at > now:
@@ -110,8 +125,7 @@ def inspect_telegram_queue():
         for row in pending:
             if row.last_error != "telegram_unconfirmed":
                 continue
-            source_url = row.payload["message"].rpartition("\n")[2]
-            source_hash = hashlib.sha256(source_url.encode("utf-8")).hexdigest()
+            source_hash = _source_hash(row.payload)
             print(f"{prefix}Telegram held delivery {row.id}: source_sha256={source_hash}")
         if pending:
             first = pending[0]
@@ -132,7 +146,14 @@ def main(argv=None):
     parser.add_argument("--telegram-only", action="store_true")
     parser.add_argument("--inspect-telegram", action="store_true")
     parser.add_argument("--recover-telegram", action="store_true")
+    parser.add_argument("--retry-held-id", type=int)
+    parser.add_argument("--expected-source-sha256")
     args = parser.parse_args(argv)
+    held_retry = None
+    if args.retry_held_id is not None or args.expected_source_sha256 is not None:
+        if not args.recover_telegram or not args.retry_held_id or not args.expected_source_sha256:
+            parser.error("Held recovery requires --recover-telegram, an ID, and a source SHA-256")
+        held_retry = (args.retry_held_id, args.expected_source_sha256)
     if args.inspect_telegram:
         inspect_telegram_queue()
         return
@@ -187,7 +208,9 @@ def main(argv=None):
         pending, rejected = inspect_telegram_queue()
         if pending > 257 or rejected:
             raise SystemExit("Telegram recovery snapshot requires review")
-        drain("telegram", send_telegram, limit=257, track_receipts=True)
+        if held_retry and pending != 1:
+            raise SystemExit("Targeted recovery requires exactly one remaining delivery")
+        drain("telegram", send_telegram, limit=257, track_receipts=True, held_retry=held_retry)
         if any(inspect_telegram_queue()):
             raise SystemExit("Telegram recovery did not empty the queue")
     elif args.telegram_only:

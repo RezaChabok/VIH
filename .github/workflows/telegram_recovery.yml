@@ -12,6 +12,14 @@ on:
         description: Exact key of the SQLite snapshot to operate on
         type: string
         required: true
+      retry_held_id:
+        description: Held delivery ID confirmed absent from the Telegram chat
+        type: string
+        required: false
+      expected_source_sha256:
+        description: Source URL hash for the explicitly confirmed held delivery
+        type: string
+        required: false
 
 concurrency:
   group: daily-security-feed
@@ -67,7 +75,15 @@ jobs:
           TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
           TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python -m delivery --recover-telegram
+          RETRY_HELD_ID: ${{ inputs.retry_held_id }}
+          EXPECTED_SOURCE_SHA256: ${{ inputs.expected_source_sha256 }}
+        run: |
+          if [ -n "$RETRY_HELD_ID" ] || [ -n "$EXPECTED_SOURCE_SHA256" ]; then
+            python -m delivery --recover-telegram --retry-held-id "$RETRY_HELD_ID" \
+              --expected-source-sha256 "$EXPECTED_SOURCE_SHA256"
+          else
+            python -m delivery --recover-telegram
+          fi
 
       - name: Save recovery ledger for subsequent feed runs
         if: always() && steps.deliver.outcome != 'skipped' && steps.deliver.outcome != ''
