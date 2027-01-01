@@ -2,7 +2,7 @@
 
 تاریخ: ۸ دسامبر ۲۰۲۶
 
-وضعیت فعلی: فاز ۰ (PoC مستقل SIWC، آفلاین) پیاده‌سازی و با تست‌های mock‌شده تأیید شده است. فاز ۳ یک slice دستی تک‌موردی دارد. فاز ۵ اکنون فقط یک MVP محلی FTS5 در sidecar مستقل دارد: ingest دستی از JSON، profile خودکار منابع با override دستی و retrieval همراه citation؛ این پیاده‌سازی به DB اصلی، scraper، pipeline روزانه یا SIWC متصل نیست. فازهای ۱، ۲، ۴، ۶، ۷ و ۸ تکمیل نشده‌اند. تکمیل کد یا تست آفلاین مجوز inference، deployment، مصرف سهمیه/اعتبار یا فعال‌سازی timer نیست.
+وضعیت فعلی: فاز ۰ تکمیل شده است. فازهای ۱ و ۲ در کد اصلی پیاده‌سازی و با تست آفلاین تأیید شده‌اند؛ فاز ۴ صف، receipt و digest bounded دارد؛ فاز ۵ FTS5 و benchmark مصنوعی دارد؛ فاز ۶ orchestration hybrid/RRF بدون مدل خارجی آماده است؛ فاز ۷ قرارداد retrieval-only، پاسخ no-evidence و policy allowlist/rate-limit دارد؛ فاز ۸ روی PythonAnywhere با MySQL، پراکسی و task روزانه مستقر شده است. اتصال live دستیار و embedding model هنوز عمداً فعال نشده‌اند و اولین اجرای هر تغییر عملیاتی باید جداگانه پایش شود.
 
 ## مرز ایمنی سراسری
 
@@ -22,7 +22,7 @@
 - دسته‌بندی خطاهای OAuth/Responses API بدون پاک‌کردن credential در خطاهای admission/permission یا خطای موقت؛ بدون billing fallback.[2]
 - معیار پذیرش فاز: تست‌های آفلاین، mock، storage permission/atomicity، logout محلی و gateهای صریح CLI. اتصال واقعی عمداً انجام نشده است.
 
-## فاز ۱ — Core Reliability & Security (شروع نشده)
+## فاز ۱ — Core Reliability & Security (پیاده‌سازی‌شده؛ پایش تولیدی باقی است)
 
 - تعیین contract برای وضعیت هر run: `complete`, `partial`, `failed`; افزودن run ID، structured logs با redaction و summary قابل audit.
 - تعیین budget برای درخواست، زمان، تعداد نتایج و پیام‌ها؛ retry محدود فقط برای خطاهای transient و با `Retry-After`/backoff؛ عدم retry برای ورودی نامعتبر یا خطای permission.
@@ -32,7 +32,7 @@
 
 معیار خروج: تست‌ها خطا و اجرای ناقص را از موفقیت کامل جدا کنند؛ retry محدود باشد؛ runهای تکراری نتایج/پیام‌های تکراری نسازند؛ log و artifact هیچ credential نداشته باشند.
 
-## فاز ۲ — Persistent Knowledge Base & Article Extraction (شروع نشده)
+## فاز ۲ — Persistent Knowledge Base & Article Extraction (هسته پیاده‌سازی‌شده؛ استخراج live opt-in)
 
 - تثبیت مدل داده برای `sources`, `articles`, استخراج، تحلیل و delivery state؛ قبل از migration، DB copy، شمارش و backup/restore ایجاد شود.
 - وضعیت فعلی پروژه: SQLAlchemy با `tweets` و `posts`؛ SQLite به‌صورت پیش‌فرض، PostgreSQL در Docker Compose، و snapshotهای GitHub Actions به‌عنوان state best-effort. انتخاب DB پایدار/محلی و نحوهٔ مهاجرت نیازمند تصمیم صریح است.
@@ -55,7 +55,7 @@
 
 معیار خروج: خروجی ساخت‌یافته validate شود؛ provider failure دادهٔ منبع را از بین نبرد؛ رفتار budget/retry ثبت و تست شود؛ هیچ inference زنده در این roadmap به‌طور ضمنی مجاز نیست.
 
-## فاز ۴ — Telegram Daily Digest (شروع نشده)
+## فاز ۴ — Telegram Daily Digest (صف و digest پیاده‌سازی‌شده؛ فعال‌سازی digest opt-in)
 
 - ساخت digest فقط از دادهٔ پایدار و تحلیل‌های پذیرفته‌شده؛ outbox، dedupe و state ارسال.
 - `DRY_RUN` پیش‌فرض، سقف پیام/حجم هر run، allowlist مقصد و خطایابی بدون چاپ bot token.
@@ -74,7 +74,7 @@
 
 معیار خروج کامل فاز: index قابل rebuild، query results قابل‌تکرار، benchmark و آستانه‌های کیفیت مورد توافق، بدون migration روی DB اصلی.
 
-## فاز ۶ — Local Embedding Benchmark & Hybrid RAG (شروع نشده)
+## فاز ۶ — Local Embedding Benchmark & Hybrid RAG (RRF آماده؛ انتخاب مدل باقی است)
 
 - پیش از انتخاب مدل، benchmark محلی CPU روی corpus آزمایشی: کیفیت retrieval فارسی/انگلیسی، latency، RAM، startup و هزینهٔ نگه‌داری.
 - مقایسهٔ FTS-only، vector-only و hybrid retrieval؛ تعیین نسخه/checksum مدل و روش rebuild index.
@@ -82,7 +82,7 @@
 
 معیار خروج: نتیجهٔ کمی و قابل‌بازتولید و تصمیم مستند دربارهٔ ادامه یا توقف embeddings؛ در صورت شکست، FTS5 fallback حفظ شود.
 
-## فاز ۷ — Interactive Telegram Assistant (شروع نشده)
+## فاز ۷ — Interactive Telegram Assistant (قرارداد retrieval و policy آماده؛ اتصال live باقی است)
 
 - پیاده‌سازی command routing محدود، allowlist کاربر/chat، rate limit و فقط retrieval از پایگاه دانش مجاز.
 - پاسخ‌ها به article/source محلی ارجاع دهند؛ در بازیابی ضعیف پاسخ «شواهد کافی نیست» یا درخواست شفاف‌سازی.
@@ -91,7 +91,7 @@
 
 معیار خروج: تست‌های منفی دسترسی کاربر ناشناس و prompt injection را رد کنند؛ live bot فقط با اجازهٔ مجزا.
 
-## فاز ۸ — Production Deployment (شروع نشده)
+## فاز ۸ — Production Deployment (PythonAnywhere مستقر؛ پایش و recovery drill باقی است)
 
 - استقرار کنترل‌شده، secrets management، user service/timer فقط پس از تأیید زمان‌بندی، logs/rotation، health checks، backup/restore و rollback.
 - مستندسازی `--once`, `--dry-run`, `--status`, `--rebuild-index` و `--backup` و recovery procedure؛ یک منبع canonical برای state انتخاب شود.

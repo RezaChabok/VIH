@@ -15,8 +15,9 @@ a central **hub** for vulnerability intelligence.
   Docker Compose, and best-effort GitHub Actions cache snapshots
 - **Dual Telegram bots** – One bot for Twitter, another for Medium, both
   sending to the same chat
-- **Scheduled workflow configured** – the checked-in workflow defines a daily
-  run at 6:00 UTC; whether the remote workflow is enabled has not been verified
+- **Scheduled deployment** – production execution is registered as a daily
+  PythonAnywhere task at 06:00 UTC; the GitHub Actions daily workflow is kept
+  disabled to avoid duplicate collection.
 - **Resilient architecture** – Multi‑method extraction for Twitter, two‑step
   lookup for Medium, automatic fallbacks, and comprehensive error handling
 - **Easy local development** – Docker Compose for a quick start, or run
