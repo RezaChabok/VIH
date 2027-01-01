@@ -1,0 +1,79 @@
+name: Verify PostgreSQL feed migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Rehearse locally on the runner or stage to the configured database
+        type: choice
+        options: [rehearse, stage]
+        default: rehearse
+      expected_snapshot:
+        description: Exact key of the latest SQLite snapshot
+        type: string
+        required: true
+
+concurrency:
+  group: daily-security-feed
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: vih-runner-rehearsal
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: python -m pip install -r requirements.txt
+
+      - name: Restore latest SQLite snapshot
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: vih.db
+          key: vih-db-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: vih-db-${{ runner.os }}-
+
+      - name: Copy and verify the feed and Telegram receipts
+        env:
+          MODE: ${{ inputs.mode }}
+          EXPECTED_SNAPSHOT: ${{ inputs.expected_snapshot }}
+          RESTORED_SNAPSHOT: ${{ steps.restore.outputs.cache-matched-key }}
+          LIVE_DATABASE_CONFIGURED: ${{ secrets.VIH_DATABASE_URL != '' }}
+          STAGING_DATABASE_URL: ${{ secrets.VIH_POSTGRES_STAGING_URL }}
+          REHEARSAL_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          test "$LIVE_DATABASE_CONFIGURED" = false ||
+            { echo "The live feed has already switched databases"; exit 1; }
+          test -n "$RESTORED_SNAPSHOT" && test "$RESTORED_SNAPSHOT" = "$EXPECTED_SNAPSHOT" ||
+            { echo "The latest snapshot has changed or is unavailable"; exit 1; }
+          if [ "$MODE" = rehearse ]; then
+            export DATABASE_URL="postgresql://postgres:vih-runner-rehearsal@127.0.0.1:$REHEARSAL_PORT/postgres"
+          else
+            test -n "$STAGING_DATABASE_URL" ||
+              { echo "VIH_POSTGRES_STAGING_URL is unavailable"; exit 1; }
+            export DATABASE_URL="$STAGING_DATABASE_URL"
+          fi
+          summary=$(python -m import_feed_snapshot vih.db)
+          echo "::notice::$summary"
+          python -m import_feed_snapshot vih.db
+          python -m delivery --inspect-telegram
