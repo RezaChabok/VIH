@@ -258,6 +258,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload redacted run audit
+        if: always() && hashFiles('.vih-run-audit.jsonl') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: vih-run-audit-${{ github.run_id }}
+          path: .vih-run-audit.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Send RAG JSON to Telegram
         if: steps.rag_export.outputs.article_count != '0'
         env:

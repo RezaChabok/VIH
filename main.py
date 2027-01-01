@@ -2,6 +2,7 @@ import datetime
 import json
 import os
 import time
+import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -21,6 +22,9 @@ class FeedRunSummary:
     failures: tuple[str, ...]
     next_keyword_index: int
     reason: str | None = None
+    run_id: str = ""
+    started_at_utc: str = ""
+    finished_at_utc: str = ""
 
     def as_dict(self):
         return asdict(self)
@@ -178,9 +182,32 @@ def _write_github_output(summary: FeedRunSummary) -> None:
         handle.write(f"requests_used={summary.requests_used}\n")
         handle.write(f"keywords_completed={summary.keywords_completed}\n")
         handle.write(f"next_keyword_index={summary.next_keyword_index}\n")
+        if summary.run_id:
+            handle.write(f"run_id={summary.run_id}\n")
+
+
+def _write_run_audit(state_path: Path, summary: FeedRunSummary) -> None:
+    """Append a redacted, bounded JSONL record for hosted-run diagnosis."""
+    audit_path = Path(
+        os.environ.get("VIH_RUN_AUDIT_PATH", state_path.with_name(".vih-run-audit.jsonl"))
+    )
+    audit_path.parent.mkdir(parents=True, exist_ok=True)
+    with audit_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(summary.as_dict(), ensure_ascii=False, sort_keys=True) + "\n")
+    try:
+        lines = audit_path.read_text(encoding="utf-8").splitlines()
+        if len(lines) > 100:
+            temporary = audit_path.with_name(audit_path.name + ".tmp")
+            temporary.write_text("\n".join(lines[-100:]) + "\n", encoding="utf-8")
+            os.replace(temporary, audit_path)
+    except OSError:
+        # Audit retention must not turn a successful feed into a failed run.
+        return
 
 
 def main():
+    run_id = uuid.uuid4().hex
+    started_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     bot = SecurityBot()
     budget = FeedRunBudget()
     state_path = Path(os.environ.get("FEED_STATE_PATH", ".vih-feed-state.json"))
@@ -273,7 +300,16 @@ def main():
         budget=budget,
         quota=quota,
     )
+    summary = FeedRunSummary(
+        **{
+            **summary.as_dict(),
+            "run_id": run_id,
+            "started_at_utc": started_at,
+            "finished_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+    )
     _write_feed_state(state_path, summary)
+    _write_run_audit(state_path, summary)
     _write_github_output(summary)
     print(json.dumps(summary.as_dict(), ensure_ascii=False, sort_keys=True))
 

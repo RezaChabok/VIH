@@ -146,6 +146,23 @@ class FeedRunTests(unittest.TestCase):
             )
             self.assertEqual(main._read_feed_state(state_path), 3)
 
+    def test_run_audit_is_redacted_and_bounded(self):
+        summary = main.FeedRunSummary(
+            "partial", 2, 1, 3, ("Twitter:RequestException",), 1,
+            "source_failures", "run-123", "2027-01-01T00:00:00+00:00",
+            "2027-01-01T00:01:00+00:00",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / ".vih-feed-state.json"
+            audit_path = Path(directory) / ".vih-run-audit.jsonl"
+            with patch.dict(os.environ, {"VIH_RUN_AUDIT_PATH": str(audit_path)}):
+                for _ in range(105):
+                    main._write_run_audit(state_path, summary)
+            rows = audit_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(rows), 100)
+            self.assertNotIn("TOKEN", audit_path.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(rows[-1])["run_id"], "run-123")
+
     def test_main_shares_one_budget_with_both_scrapers(self):
         budget = MagicMock()
         bot = MagicMock()
