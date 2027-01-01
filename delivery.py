@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import time
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
@@ -11,6 +12,10 @@ from database import Delivery, get_session
 
 class RejectedDelivery(ValueError):
     """A permanent validation failure that needs operator review."""
+
+
+class UncertainDelivery(ValueError):
+    """The remote send may have succeeded without returning a receipt."""
 
 
 def enabled():
@@ -29,7 +34,7 @@ def enqueue(session, article, message, bot_number):
         session.add(Delivery(destination="telegram", payload={"message": message, "bot_number": bot_number}))
 
 
-def drain(destination, deliver, *, limit=100):
+def drain(destination, deliver, *, limit=100, track_receipts=False):
     """Drain in order in the serialized workflow; keep failures for the next run."""
     with get_session() as session:
         rows = session.scalars(select(Delivery).where(
@@ -39,10 +44,19 @@ def drain(destination, deliver, *, limit=100):
         sent = 0
         for row in rows:
             now = datetime.utcnow()
+            if track_receipts and row.last_error == "telegram_unconfirmed":
+                print(f"Telegram delivery {row.id} requires receipt reconciliation")
+                break
             if row.retry_at is not None and row.retry_at > now:
                 break
+            if track_receipts:
+                row.last_error = "telegram_unconfirmed"
+                session.commit()
             try:
-                deliver(row.id, row.payload)
+                receipt = deliver(row.id, row.payload)
+            except UncertainDelivery:
+                print(f"Telegram delivery {row.id} requires receipt reconciliation")
+                break
             except RejectedDelivery as exc:
                 row.rejected_at = now
                 row.last_error = type(exc).__name__
@@ -54,10 +68,14 @@ def drain(destination, deliver, *, limit=100):
                 row.retry_at = now + timedelta(minutes=min(2 ** min(row.attempts, 10), 720))
                 session.commit()
                 break
-            row.delivered_at = now
+            row.delivered_at = datetime.utcnow()
+            if track_receipts:
+                row.payload = {**row.payload, "telegram_message_id": receipt}
             row.retry_at = None
             row.last_error = None
             session.commit()
+            if track_receipts:
+                print(f"Telegram acknowledged delivery {row.id}")
             sent += 1
         pending = session.scalars(select(Delivery).where(
             Delivery.destination == destination, Delivery.delivered_at.is_(None),
@@ -74,21 +92,72 @@ def drain(destination, deliver, *, limit=100):
         return sent
 
 
+def inspect_telegram_queue():
+    from bot.telegram_bot import telegram_text_units, MAX_TELEGRAM_TEXT_UNITS
+
+    with get_session() as session:
+        rows = session.scalars(select(Delivery).where(
+            Delivery.destination == "telegram",
+        ).order_by(Delivery.id)).all()
+        pending = [row for row in rows if row.delivered_at is None and row.rejected_at is None]
+        delivered = [row for row in rows if row.delivered_at is not None]
+        receipt_count = sum("telegram_message_id" in row.payload for row in delivered)
+        rejected_count = len(rows) - len(pending) - len(delivered)
+        print(f"Telegram ledger: delivered={len(delivered)}, receipts={receipt_count}, "
+              f"pending={len(pending)}, rejected={rejected_count}")
+        if pending:
+            first = pending[0]
+            units = telegram_text_units(first.payload["message"])
+            print(f"Telegram queue head: id={first.id}, attempts={first.attempts}, "
+                  f"length={units}, oversized={units > MAX_TELEGRAM_TEXT_UNITS}")
+        return len(pending), rejected_count
+
+
 def main(argv=None):
     import requests
 
-    from bot.telegram_bot import SecurityBot
+    from bot.telegram_bot import SecurityBot, TelegramDeliveryError
     from rag_core.contracts import Article, ChangeEvent
     from vih_rag.export_feed import _sync_endpoint
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--telegram-only", action="store_true")
+    parser.add_argument("--inspect-telegram", action="store_true")
+    parser.add_argument("--recover-telegram", action="store_true")
     args = parser.parse_args(argv)
+    if args.inspect_telegram:
+        inspect_telegram_queue()
+        return
     bot = SecurityBot()
+    next_send = 0.0
 
     def send_telegram(_sequence, payload):
-        if not bot.send_message(payload["message"], bot_number=payload["bot_number"]):
-            raise ValueError("Telegram has not acknowledged delivery")
+        nonlocal next_send
+        for attempt in range(4):
+            time.sleep(max(0, next_send - time.monotonic()))
+            spacing = 3.2
+            try:
+                receipt, chat_type = bot.send_message_with_receipt(
+                    payload["message"], bot_number=payload["bot_number"]
+                )
+                if chat_type in ("private", "channel"):
+                    spacing = 1.1
+                return receipt
+            except TelegramDeliveryError as exc:
+                print(f"Telegram delivery {_sequence}: {exc}")
+                if exc.uncertain:
+                    raise UncertainDelivery from None
+                if (
+                    not args.recover_telegram
+                    or exc.status != 429
+                    or type(exc.retry_after) is not int
+                    or not 0 < exc.retry_after <= 90
+                    or attempt == 3
+                ):
+                    raise
+                next_send = time.monotonic() + exc.retry_after + 1
+            finally:
+                next_send = max(next_send, time.monotonic() + spacing)
 
     def send_article(sequence, payload):
         article = Article.from_record(payload)
@@ -106,11 +175,18 @@ def main(argv=None):
         if response.status_code != 200 or response.json().get("results") != ["applied"]:
             raise ValueError("TAPRepo has not acknowledged delivery")
 
-    if args.telegram_only:
-        drain("telegram", send_telegram, limit=30)
+    if args.recover_telegram:
+        pending, rejected = inspect_telegram_queue()
+        if pending > 257 or rejected:
+            raise SystemExit("Telegram recovery snapshot requires review")
+        drain("telegram", send_telegram, limit=257, track_receipts=True)
+        if any(inspect_telegram_queue()):
+            raise SystemExit("Telegram recovery did not empty the queue")
+    elif args.telegram_only:
+        drain("telegram", send_telegram, limit=30, track_receipts=True)
     else:
         drain("taprepo", send_article)
-        drain("telegram", send_telegram)
+        drain("telegram", send_telegram, track_receipts=True)
 
 
 if __name__ == "__main__":
