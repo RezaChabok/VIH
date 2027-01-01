@@ -1,6 +1,7 @@
 """Transactional delivery queue for the feed database."""
 
 import argparse
+import hashlib
 import os
 import time
 from datetime import datetime, timedelta
@@ -103,12 +104,15 @@ def inspect_telegram_queue():
         delivered = [row for row in rows if row.delivered_at is not None]
         receipt_count = sum("telegram_message_id" in row.payload for row in delivered)
         rejected_count = len(rows) - len(pending) - len(delivered)
-        held = [row.id for row in pending if row.last_error == "telegram_unconfirmed"]
         prefix = "::notice::" if os.getenv("GITHUB_ACTIONS") == "true" else ""
         print(f"{prefix}Telegram ledger: delivered={len(delivered)}, receipts={receipt_count}, "
               f"pending={len(pending)}, rejected={rejected_count}")
-        if held:
-            print(f"{prefix}Telegram deliveries requiring receipt reconciliation: {held}")
+        for row in pending:
+            if row.last_error != "telegram_unconfirmed":
+                continue
+            source_url = row.payload["message"].rpartition("\n")[2]
+            source_hash = hashlib.sha256(source_url.encode("utf-8")).hexdigest()
+            print(f"{prefix}Telegram held delivery {row.id}: source_sha256={source_hash}")
         if pending:
             first = pending[0]
             units = telegram_text_units(first.payload["message"])
