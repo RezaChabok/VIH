@@ -45,8 +45,8 @@ def drain(destination, deliver, *, limit=100, track_receipts=False):
         for row in rows:
             now = datetime.utcnow()
             if track_receipts and row.last_error == "telegram_unconfirmed":
-                print(f"Telegram delivery {row.id} requires receipt reconciliation")
-                break
+                print(f"Skipping Telegram delivery {row.id} until its receipt is reconciled")
+                continue
             if row.retry_at is not None and row.retry_at > now:
                 break
             if track_receipts:
@@ -55,7 +55,7 @@ def drain(destination, deliver, *, limit=100, track_receipts=False):
             try:
                 receipt = deliver(row.id, row.payload)
             except UncertainDelivery:
-                print(f"Telegram delivery {row.id} requires receipt reconciliation")
+                print(f"::warning::Telegram delivery {row.id} requires receipt reconciliation")
                 break
             except RejectedDelivery as exc:
                 row.rejected_at = now
@@ -103,9 +103,12 @@ def inspect_telegram_queue():
         delivered = [row for row in rows if row.delivered_at is not None]
         receipt_count = sum("telegram_message_id" in row.payload for row in delivered)
         rejected_count = len(rows) - len(pending) - len(delivered)
+        held = [row.id for row in pending if row.last_error == "telegram_unconfirmed"]
         prefix = "::notice::" if os.getenv("GITHUB_ACTIONS") == "true" else ""
         print(f"{prefix}Telegram ledger: delivered={len(delivered)}, receipts={receipt_count}, "
               f"pending={len(pending)}, rejected={rejected_count}")
+        if held:
+            print(f"{prefix}Telegram deliveries requiring receipt reconciliation: {held}")
         if pending:
             first = pending[0]
             units = telegram_text_units(first.payload["message"])
@@ -145,7 +148,7 @@ def main(argv=None):
                     spacing = 1.1
                 return receipt
             except TelegramDeliveryError as exc:
-                print(f"Telegram delivery {_sequence}: {exc}")
+                print(f"::warning::Telegram delivery {_sequence}: {exc}")
                 if exc.uncertain:
                     raise UncertainDelivery from None
                 if (

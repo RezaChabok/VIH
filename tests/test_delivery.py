@@ -37,8 +37,9 @@ class DeliveryTests(unittest.TestCase):
 
         with patch("delivery.get_session", sessions):
             self.assertEqual(drain("telegram", deliver, track_receipts=True), 1)
+            self.assertEqual(drain("telegram", deliver, track_receipts=True), 1)
             self.assertEqual(drain("telegram", deliver, track_receipts=True), 0)
-        self.assertEqual(attempted, [1, 2])
+        self.assertEqual(attempted, [1, 2, 3])
         with sessions() as session:
             self.assertEqual(session.get(Delivery, 1).payload["telegram_message_id"], 1234)
             self.assertEqual(session.get(Delivery, 2).last_error, "telegram_unconfirmed")
