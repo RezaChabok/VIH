@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Select database backend
         id: db_mode
@@ -36,7 +36,7 @@ jobs:
 
       - name: Restore daily quota
         id: quota
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-quota.json
           key: vih-quota-${{ github.run_id }}-${{ github.run_attempt }}
@@ -44,7 +44,7 @@ jobs:
 
       - name: Restore feed cursor
         id: cache-state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-feed-state.json
           key: vih-state-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -53,7 +53,7 @@ jobs:
 
       - name: Restore TAPRepo RAG sync state
         id: rag-sync-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-rag-sync-state.json
           key: vih-rag-state-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -63,7 +63,7 @@ jobs:
       - name: Restore SQLite database fallback
         id: cache-db
         if: steps.db_mode.outputs.mode == 'sqlite-cache'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: vih.db
           key: vih-db-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -72,7 +72,7 @@ jobs:
       - name: Restore legacy SQLite only when no versioned snapshot exists
         id: legacy-db
         if: steps.db_mode.outputs.mode == 'sqlite-cache' && !steps.cache-db.outputs.cache-matched-key
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: vih.db
           key: vih-database
@@ -98,7 +98,7 @@ jobs:
           PYTHON
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.10'
 
@@ -190,7 +190,7 @@ jobs:
 
       - name: Save daily quota even on feed failure
         if: always() && steps.feed.outcome != 'skipped' && hashFiles('.vih-quota.json') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-quota.json
           key: ${{ steps.quota.outputs.cache-primary-key }}
@@ -244,14 +244,14 @@ jobs:
 
       - name: Save TAPRepo RAG sync state
         if: always() && steps.rag_sync.outcome == 'success' && steps.rag_sync.outputs.sync_state_ready == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-rag-sync-state.json
           key: ${{ steps.rag-sync-cache.outputs.cache-primary-key }}
 
       - name: Upload RAG JSON artifact
         if: always() && steps.rag_export.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vih-rag-feed-${{ github.run_id }}
           path: dist/vih-rag-feed.json
@@ -260,7 +260,7 @@ jobs:
 
       - name: Upload redacted run audit
         if: always() && hashFiles('.vih-run-audit.jsonl') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vih-run-audit-${{ github.run_id }}
           path: .vih-run-audit.jsonl
@@ -276,28 +276,28 @@ jobs:
 
       - name: Save complete feed cursor
         if: always() && (steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-feed-state.json
           key: ${{ steps.cache-state.outputs.cache-primary-key }}
 
       - name: Save partial feed cursor
         if: always() && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-feed-state.json
           key: ${{ steps.cache-state.outputs.cache-primary-key }}
 
       - name: Save complete SQLite fallback snapshot
         if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && (steps.feed.outputs.status == 'complete' || steps.feed.outputs.status == 'limited') && steps.feed.outcome == 'success'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: vih.db
           key: ${{ steps.cache-db.outputs.cache-primary-key }}
 
       - name: Save partial SQLite fallback checkpoint
         if: always() && steps.db_mode.outputs.mode == 'sqlite-cache' && steps.feed.outputs.status == 'partial' && steps.feed.outcome == 'failure'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: vih.db
           key: ${{ steps.cache-db.outputs.cache-primary-key }}

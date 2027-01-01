@@ -25,7 +25,7 @@ class FeedWorkflowTests(unittest.TestCase):
 
     def test_sqlite_snapshots_are_limited_to_complete_or_explicitly_partial_runs(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("uses: actions/cache/save@v4"), 6)
+        self.assertEqual(workflow.count("uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830"), 6)
 
         complete_snapshot = workflow.index("- name: Save complete SQLite fallback snapshot")
         partial_snapshot = workflow.index("- name: Save partial SQLite fallback checkpoint")

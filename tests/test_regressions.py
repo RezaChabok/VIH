@@ -171,8 +171,8 @@ class RegressionTests(unittest.TestCase):
 
     def test_workflow_restores_before_run_and_saves_after_run_with_fresh_keys(self):
         workflow = (REPO_ROOT / ".github/workflows/daily_security_feed.yml").read_text()
-        self.assertIn("uses: actions/cache/restore@v4", workflow)
-        self.assertIn("uses: actions/cache/save@v4", workflow)
+        self.assertIn("uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830", workflow)
+        self.assertIn("uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830", workflow)
         self.assertIn("${{ github.run_id }}", workflow)
         restore = workflow.split("id: cache-db", 1)[1].split("- name: Set up Python", 1)[0]
         versioned, legacy = restore.split("id: legacy-db")

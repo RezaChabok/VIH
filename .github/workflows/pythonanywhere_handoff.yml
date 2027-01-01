@@ -24,34 +24,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Restore SQLite state
         id: database
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: vih.db
           key: handoff-db-${{ github.run_id }}
           restore-keys: vih-db-${{ runner.os }}-
 
       - name: Restore the feed cursor
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-feed-state.json
           key: handoff-feed-${{ github.run_id }}
           restore-keys: vih-state-${{ runner.os }}-
 
       - name: Restore the quota ledger
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-quota.json
           key: handoff-quota-${{ github.run_id }}
           restore-keys: vih-quota-
 
       - name: Restore the TAPRepo sync cursor
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .vih-rag-sync-state.json
           key: handoff-sync-${{ github.run_id }}
@@ -110,7 +110,7 @@ jobs:
             -outform DER -out vih-handoff.cms "$tmp/recipient.pem"
 
       - name: Upload only the encrypted handoff
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vih-pythonanywhere-handoff
           path: vih-handoff.cms
