@@ -1,4 +1,5 @@
 import hashlib
+import os
 import sys
 import time
 
@@ -13,6 +14,7 @@ from vih_rag.export_feed import medium_article
 from feed_control import FeedBudgetExceeded, FeedRunBudget
 from feed_quota import ProviderBudget
 from url_identity import canonicalize_medium_url
+from safe_fetch import UnsafeFetchError, fetch_bounded_text
 
 
 MAX_STORED_ARTICLE_BYTES = 256 * 1024
@@ -49,6 +51,17 @@ def _article_published_at(post):
 
 def _content_digest(content):
     return hashlib.sha256(content.encode("utf-8")).hexdigest() if content else None
+
+
+def _optional_article_fetch(link):
+    if os.getenv("VIH_ENABLE_ARTICLE_FETCH") != "1":
+        return ""
+    try:
+        html = fetch_bounded_text(link)
+    except UnsafeFetchError as exc:
+        print(f"Article extraction rejected: {type(exc).__name__}", file=sys.stderr)
+        return ""
+    return _article_content({"content": html})
 
 
 class MediumScraper:
@@ -88,6 +101,8 @@ class MediumScraper:
                     success = False
                     continue
                 content = _article_content(post)
+                if not content:
+                    content = _optional_article_fetch(link)
                 published_at = _article_published_at(post)
                 content_sha256 = _content_digest(content)
 
