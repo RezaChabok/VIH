@@ -13,9 +13,9 @@ python-telegram-bot==13.15
 pytz==2026.6
 requests==2.33.0
 six==1.17.0
-soupsieve==2.10
+soupsieve==4.0
 SQLAlchemy==2.0.59
-tornado==6.1
+tornado==6.6.1
 typing_extensions==4.16.0
 tzlocal==5.4.5
 urllib3==2.8.1
