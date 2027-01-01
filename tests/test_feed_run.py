@@ -105,6 +105,18 @@ class QuotaTests(unittest.TestCase):
 
 
 class FeedRunTests(unittest.TestCase):
+    def test_medium_article_fetch_fallback_is_hard_capped(self):
+        with patch.dict(os.environ, VIH_ENABLE_ARTICLE_FETCH="1", VIH_ARTICLE_FETCH_MAX_PER_RUN="99"):
+            scraper = MediumScraper()
+            with patch("scrapers.medium_scraper.fetch_bounded_text", return_value="<p>body</p>") as fetch:
+                self.assertEqual(scraper.max_article_fetches, 2)
+                self.assertEqual(scraper._article_fetches, 0)
+                from scrapers.medium_scraper import _optional_article_fetch
+                self.assertEqual(_optional_article_fetch("https://medium.com/a", max_fetches=2, fetches_used=0), "body")
+                self.assertEqual(_optional_article_fetch("https://medium.com/b", max_fetches=2, fetches_used=1), "body")
+                self.assertEqual(_optional_article_fetch("https://medium.com/c", max_fetches=2, fetches_used=2), "")
+                self.assertEqual(fetch.call_count, 2)
+
     def test_source_results_classify_complete_partial_and_failed(self):
         cases = (
             ([True, True], "complete"),

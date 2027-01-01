@@ -53,8 +53,8 @@ def _content_digest(content):
     return hashlib.sha256(content.encode("utf-8")).hexdigest() if content else None
 
 
-def _optional_article_fetch(link):
-    if os.getenv("VIH_ENABLE_ARTICLE_FETCH") != "1":
+def _optional_article_fetch(link, *, max_fetches, fetches_used):
+    if os.getenv("VIH_ENABLE_ARTICLE_FETCH") != "1" or fetches_used >= max_fetches:
         return ""
     try:
         html = fetch_bounded_text(link)
@@ -69,6 +69,11 @@ class MediumScraper:
         self.base_url = "https://medium2.p.rapidapi.com"
         self.request_budget = request_budget
         self._stored_link_by_canonical: dict[str, str] | None = None
+        try:
+            self.max_article_fetches = min(2, max(0, int(os.getenv("VIH_ARTICLE_FETCH_MAX_PER_RUN", "2"))))
+        except ValueError:
+            self.max_article_fetches = 2
+        self._article_fetches = 0
         self.headers = {
             "x-rapidapi-key": RAPIDAPI_KEY_MEDIUM,
             "x-rapidapi-host": "medium2.p.rapidapi.com"
@@ -102,7 +107,14 @@ class MediumScraper:
                     continue
                 content = _article_content(post)
                 if not content:
-                    content = _optional_article_fetch(link)
+                    fetched = _optional_article_fetch(
+                        link,
+                        max_fetches=self.max_article_fetches,
+                        fetches_used=self._article_fetches,
+                    )
+                    if fetched:
+                        self._article_fetches += 1
+                        content = fetched
                 published_at = _article_published_at(post)
                 content_sha256 = _content_digest(content)
 
