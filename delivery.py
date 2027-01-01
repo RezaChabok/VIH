@@ -103,12 +103,13 @@ def inspect_telegram_queue():
         delivered = [row for row in rows if row.delivered_at is not None]
         receipt_count = sum("telegram_message_id" in row.payload for row in delivered)
         rejected_count = len(rows) - len(pending) - len(delivered)
-        print(f"Telegram ledger: delivered={len(delivered)}, receipts={receipt_count}, "
+        prefix = "::notice::" if os.getenv("GITHUB_ACTIONS") == "true" else ""
+        print(f"{prefix}Telegram ledger: delivered={len(delivered)}, receipts={receipt_count}, "
               f"pending={len(pending)}, rejected={rejected_count}")
         if pending:
             first = pending[0]
             units = telegram_text_units(first.payload["message"])
-            print(f"Telegram queue head: id={first.id}, attempts={first.attempts}, "
+            print(f"{prefix}Telegram queue head: id={first.id}, attempts={first.attempts}, "
                   f"length={units}, oversized={units > MAX_TELEGRAM_TEXT_UNITS}")
         return len(pending), rejected_count
 
