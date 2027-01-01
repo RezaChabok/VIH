@@ -1,0 +1,118 @@
+name: Prepare PythonAnywhere state handoff
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_snapshot:
+        description: Latest verified VIH SQLite cache key
+        type: string
+        required: true
+      recipient_certificate:
+        description: Base64 of the public certificate generated on PythonAnywhere
+        type: string
+        required: true
+
+concurrency:
+  group: daily-security-feed
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Restore SQLite state
+        id: database
+        uses: actions/cache/restore@v4
+        with:
+          path: vih.db
+          key: handoff-db-${{ github.run_id }}
+          restore-keys: vih-db-${{ runner.os }}-
+
+      - name: Restore the feed cursor
+        uses: actions/cache/restore@v4
+        with:
+          path: .vih-feed-state.json
+          key: handoff-feed-${{ github.run_id }}
+          restore-keys: vih-state-${{ runner.os }}-
+
+      - name: Restore the quota ledger
+        uses: actions/cache/restore@v4
+        with:
+          path: .vih-quota.json
+          key: handoff-quota-${{ github.run_id }}
+          restore-keys: vih-quota-
+
+      - name: Restore the TAPRepo sync cursor
+        uses: actions/cache/restore@v4
+        with:
+          path: .vih-rag-sync-state.json
+          key: handoff-sync-${{ github.run_id }}
+          restore-keys: vih-rag-state-${{ runner.os }}-
+
+      - name: Encrypt the handoff for PythonAnywhere
+        env:
+          EXPECTED_SNAPSHOT: ${{ inputs.expected_snapshot }}
+          RESTORED_SNAPSHOT: ${{ steps.database.outputs.cache-matched-key }}
+          RECIPIENT_CERTIFICATE: ${{ inputs.recipient_certificate }}
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+          RAPIDAPI_KEY_MEDIUM: ${{ secrets.RAPIDAPI_KEY_MEDIUM }}
+          TELEGRAM_BOT1_TOKEN: ${{ secrets.TELEGRAM_BOT1_TOKEN }}
+          TELEGRAM_BOT2_TOKEN: ${{ secrets.TELEGRAM_BOT2_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TAPREPO_BASE_URL: ${{ secrets.TAPREPO_BASE_URL }}
+          TAPREPO_VIH_INGEST_TOKEN: ${{ secrets.TAPREPO_VIH_INGEST_TOKEN }}
+          MEDIUM_RESUME_ON: ${{ vars.MEDIUM_RESUME_ON || '2026-12-21' }}
+          TWITTER_RESUME_ON: ${{ vars.TWITTER_RESUME_ON || '2026-12-30' }}
+        run: |
+          umask 077
+          test -n "$RESTORED_SNAPSHOT" && test "$RESTORED_SNAPSHOT" = "$EXPECTED_SNAPSHOT" ||
+            { echo "The latest SQLite snapshot changed or is unavailable"; exit 1; }
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s' "$RECIPIENT_CERTIFICATE" | base64 --decode > "$tmp/recipient.pem"
+          python - "$tmp" <<'PY'
+          import json, os, shlex, sqlite3, sys
+          from pathlib import Path
+
+          base = Path(sys.argv[1])
+          with sqlite3.connect("file:vih.db?mode=ro", uri=True) as db:
+              if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                  raise SystemExit("SQLite snapshot failed integrity validation")
+
+          for name in (".vih-feed-state.json", ".vih-quota.json", ".vih-rag-sync-state.json"):
+              if not isinstance(json.loads(Path(name).read_text()), dict):
+                  raise SystemExit(f"Invalid restored state: {name}")
+
+          names = ("RAPIDAPI_KEY", "RAPIDAPI_KEY_MEDIUM", "TELEGRAM_BOT1_TOKEN",
+                   "TELEGRAM_BOT2_TOKEN", "TELEGRAM_CHAT_ID", "TAPREPO_BASE_URL",
+                   "TAPREPO_VIH_INGEST_TOKEN", "MEDIUM_RESUME_ON", "TWITTER_RESUME_ON")
+          for name in names:
+              if not os.environ[name]:
+                  raise SystemExit(f"Missing handoff setting: {name}")
+          (base / "providers.env").write_text(
+              "".join(f"{name}={shlex.quote(os.environ[name])}\n" for name in names))
+          (base / "snapshot-key").write_text(os.environ["RESTORED_SNAPSHOT"] + "\n")
+          PY
+          git archive --format=tar.gz --prefix=VIH/ HEAD > "$tmp/source.tar.gz"
+          {
+            tar -C "$tmp" -cf "$tmp/state.tar" providers.env snapshot-key source.tar.gz
+            tar -rf "$tmp/state.tar" vih.db .vih-feed-state.json .vih-quota.json .vih-rag-sync-state.json
+          }
+          gzip -c "$tmp/state.tar" | openssl cms -encrypt -binary -aes-256-gcm \
+            -outform DER -out vih-handoff.cms "$tmp/recipient.pem"
+
+      - name: Upload only the encrypted handoff
+        uses: actions/upload-artifact@v4
+        with:
+          name: vih-pythonanywhere-handoff
+          path: vih-handoff.cms
+          if-no-files-found: error
+          retention-days: 1

@@ -1,4 +1,4 @@
-name: Verify PostgreSQL feed migration
+name: Verify feed database migration
 
 on:
   workflow_dispatch:
@@ -24,9 +24,13 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: ${{ fromJSON(inputs.mode == 'stage' && '["postgresql"]' || '["postgresql","mysql"]') }}
     services:
       postgres:
-        image: postgres:16-alpine
+        image: ${{ matrix.backend == 'postgresql' && 'postgres:16-alpine' || '' }}
         env:
           POSTGRES_PASSWORD: vih-runner-rehearsal
         ports:
@@ -36,6 +40,19 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15
+      mysql:
+        image: ${{ matrix.backend == 'mysql' && 'mysql:8.0' || '' }}
+        env:
+          MYSQL_ROOT_PASSWORD: vih-runner-rehearsal
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: vih
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +60,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r "${{ matrix.backend == 'mysql' && 'requirements-mysql.txt' || 'requirements.txt' }}"
 
       - name: Restore latest SQLite snapshot
         id: restore
@@ -56,18 +73,24 @@ jobs:
       - name: Copy and verify the feed and Telegram receipts
         env:
           MODE: ${{ inputs.mode }}
+          BACKEND: ${{ matrix.backend }}
           EXPECTED_SNAPSHOT: ${{ inputs.expected_snapshot }}
           RESTORED_SNAPSHOT: ${{ steps.restore.outputs.cache-matched-key }}
           LIVE_DATABASE_CONFIGURED: ${{ secrets.VIH_DATABASE_URL != '' }}
           STAGING_DATABASE_URL: ${{ secrets.VIH_POSTGRES_STAGING_URL }}
           REHEARSAL_PORT: ${{ job.services.postgres.ports[5432] }}
+          MYSQL_REHEARSAL_PORT: ${{ job.services.mysql.ports[3306] }}
         run: |
           test "$LIVE_DATABASE_CONFIGURED" = false ||
             { echo "The live feed has already switched databases"; exit 1; }
           test -n "$RESTORED_SNAPSHOT" && test "$RESTORED_SNAPSHOT" = "$EXPECTED_SNAPSHOT" ||
             { echo "The latest snapshot has changed or is unavailable"; exit 1; }
           if [ "$MODE" = rehearse ]; then
-            export DATABASE_URL="postgresql://postgres:vih-runner-rehearsal@127.0.0.1:$REHEARSAL_PORT/postgres"
+            if [ "$BACKEND" = mysql ]; then
+              export DATABASE_URL="mysql+pymysql://root:vih-runner-rehearsal@127.0.0.1:$MYSQL_REHEARSAL_PORT/vih"
+            else
+              export DATABASE_URL="postgresql://postgres:vih-runner-rehearsal@127.0.0.1:$REHEARSAL_PORT/postgres"
+            fi
           else
             test -n "$STAGING_DATABASE_URL" ||
               { echo "VIH_POSTGRES_STAGING_URL is unavailable"; exit 1; }
@@ -77,3 +100,27 @@ jobs:
           echo "::notice::$summary"
           python -m import_feed_snapshot vih.db
           python -m delivery --inspect-telegram
+          if [ "$MODE" = rehearse ] && [ "$BACKEND" = mysql ]; then
+            python - <<'PY'
+          from sqlalchemy.exc import IntegrityError
+          from database import Post, get_session
+
+          link = "https://example.test/" + "خبر" * 550
+          body = "خبر " * 18000
+          with get_session() as db:
+              db.add(Post(link=link, title="آزمون", content=body))
+              db.flush()
+              db.expire_all()
+              assert db.get(Post, link).content == body
+              try:
+                  with db.begin_nested():
+                      db.add(Post(link=link, title="duplicate"))
+                      db.flush()
+              except IntegrityError:
+                  pass
+              else:
+                  raise SystemExit("Duplicate MySQL URL unexpectedly succeeded")
+              db.rollback()
+          print("::notice::MySQL round-tripped long Unicode URLs and content and rejected a duplicate.")
+          PY
+          fi
