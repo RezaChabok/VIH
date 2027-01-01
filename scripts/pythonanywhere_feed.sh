@@ -21,6 +21,41 @@ export FEED_STATE_PATH="$state/.vih-feed-state.json"
 export VIH_TELEGRAM_OUTBOX=1
 export VIH_DELIVERY_OUTBOX=0
 
+if [[ "${1:-}" == "--status" ]]; then
+    "$python" - <<'PY'
+import json
+from pathlib import Path
+
+from sqlalchemy import inspect, text
+from database import engine
+
+with engine.connect() as db:
+    tables = set(inspect(db).get_table_names())
+    print(f"database_dialect={engine.dialect.name}")
+    for table in ("tweets", "posts", "feed_delivery"):
+        if table in tables:
+            print(f"{table}_count={db.execute(text(f'SELECT COUNT(*) FROM {table}')).scalar_one()}")
+    if "feed_delivery" in tables:
+        for destination in ("telegram", "taprepo"):
+            pending = db.execute(text(
+                "SELECT COUNT(*) FROM feed_delivery WHERE destination=:destination "
+                "AND delivered_at IS NULL AND rejected_at IS NULL"
+            ), {"destination": destination}).scalar_one()
+            print(f"{destination}_pending={pending}")
+audit = Path(".vih-run-audit.jsonl")
+if audit.is_file():
+    try:
+        last = json.loads(audit.read_text(encoding="utf-8").splitlines()[-1])
+        print(f"last_run_status={last.get('status', 'unknown')}")
+        print(f"last_run_id={last.get('run_id', 'unknown')}")
+    except (OSError, ValueError, IndexError):
+        print("last_run_status=unreadable")
+else:
+    print("last_run_status=not_available")
+PY
+    exit 0
+fi
+
 if [[ "${1:-}" == "--check" ]]; then
     "$python" - <<'PY'
 import os

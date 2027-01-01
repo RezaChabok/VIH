@@ -31,6 +31,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class RegressionTests(unittest.TestCase):
+    def test_pythonanywhere_script_exposes_read_only_status_command(self):
+        script = (REPO_ROOT / "scripts" / "pythonanywhere_feed.sh").read_text(encoding="utf-8")
+        self.assertIn('"${1:-}" == "--status"', script)
+        self.assertIn("last_run_status", script)
+        self.assertIn("delivered_at IS NULL", script)
+
     @classmethod
     def setUpClass(cls):
         cls.engine = create_engine(
