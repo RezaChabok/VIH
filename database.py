@@ -54,10 +54,11 @@ class Delivery(Base):
     id = Column(Integer, primary_key=True)
     destination = Column(String(16), nullable=False, index=True)
     payload = Column(JSON, nullable=False)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    delivered_at = Column(DateTime)
-    retry_at = Column(DateTime)
-    rejected_at = Column(DateTime)
+    created_at = Column(DateTime().with_variant(mysql.DATETIME(fsp=6), *_MYSQL_ENGINES),
+                        nullable=False, default=datetime.utcnow)
+    delivered_at = Column(DateTime().with_variant(mysql.DATETIME(fsp=6), *_MYSQL_ENGINES))
+    retry_at = Column(DateTime().with_variant(mysql.DATETIME(fsp=6), *_MYSQL_ENGINES))
+    rejected_at = Column(DateTime().with_variant(mysql.DATETIME(fsp=6), *_MYSQL_ENGINES))
     attempts = Column(Integer, nullable=False, default=0)
     last_error = Column(String(128))
 
