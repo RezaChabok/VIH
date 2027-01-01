@@ -102,7 +102,7 @@ VIH/
    Or run directly:
 
    ```bash
-   pip install -r requirements.txt
+   pip install -r requirements-lock.txt
    python main.py
    ```
 
